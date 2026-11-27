@@ -116,6 +116,7 @@ namespace eval qc {
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
         terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
         pretty 1 mdpreview 1 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
+        split {} difforient horizontal diffws 0
         rulers {80 120} rulerson 1 indentguides 1
     }
     variable T ;# terminal embutido: T(chan), T(pid), T(shown)
@@ -607,6 +608,11 @@ proc qc::buildMenus {} {
     $m add command -label "Próxima aba" -accelerator Ctrl+Tab -command {qc::cycleTab 1}
     $m add command -label "Aba anterior" -accelerator Ctrl+Shift+Tab -command {qc::cycleTab -1}
     $m add command -label "Desacoplar / acoplar aba" -accelerator Ctrl+Shift+T -command qc::toggleDock
+    $m add command -label "Dividir à direita" -accelerator Ctrl+\\ -command {qc::splitTab horizontal}
+    $m add command -label "Dividir abaixo" -accelerator Ctrl+| -command {qc::splitTab vertical}
+    $m add command -label "Juntar divisão" -command {
+        if {[set e [qc::splitEd]] ne ""} {qc::dock $e}
+    }
     $m add separator
     $m add command -label "Sair" -accelerator Ctrl+Q -command qc::quit
     updateRecentMenu
@@ -713,6 +719,17 @@ proc qc::buildMenus {} {
     $m add radiobutton -label "Terminal no lugar da saída" -value replace \
         -variable ::qc::cfg(termpos) -command qc::applyTerminal
     $m add command -label "Comando do terminal…" -command qc::termDialog
+
+    set m [menu .mb.git -tearoff 0]
+    .mb add cascade -label Git -menu $m
+    $m add command -label "Comparar com o HEAD" -accelerator Ctrl+Alt+D -command qc::diffHead
+    $m add command -label "Comparar com arquivo…" -command qc::diffWithFile
+    $m add separator
+    $m add command -label "Histórico do arquivo" -accelerator Ctrl+Alt+H -command {qc::gitHistory 0}
+    $m add command -label "Histórico do repositório" -command {qc::gitHistory 1}
+    $m add separator
+    $m add checkbutton -label "Marcar alterações no editor" -variable ::qc::cfg(gitmarks) \
+        -command qc::gitToggle
 
     set m [menu .mb.help -tearoff 0]
     .mb add cascade -label Ajuda -menu $m
@@ -852,10 +869,14 @@ proc qc::setupBindings {} {
         <Control-r>         {qc::run 0}
         <Control-Return>    {qc::run 0}
         <Control-Alt-r>     qc::runMain
+        <Control-Alt-d>     qc::diffHead
+        <Control-Alt-h>     {qc::gitHistory 0}
         <Control-R>         {qc::run 1}
         <Control-O>         qc::openFolder
         <Control-b>         qc::toggleSide
         <Control-M>         qc::mdToggle
+        <Control-backslash> {qc::splitTab horizontal}
+        <Control-bar>       {qc::splitTab vertical}
         <Control-E>         qc::mdExport
         <Control-apostrophe> qc::toggleTerminal
         <Control-grave>     qc::toggleTerminal
@@ -2582,6 +2603,8 @@ proc qc::drawGutter {{ed ""}} {
     if {$ed eq ""} {
         variable gutPending 0
         set ed $::qc::ed
+        # entre tirar um editor de cena e ativar outro
+        if {$ed eq "" || ![winfo exists $ed]} {return}
         set main 1
     } else {
         unset -nocomplain ::qc::gutO($ed)
@@ -3249,6 +3272,8 @@ proc qc::onCursor {} {
 proc qc::updateCursor {} {
     variable ed
     variable curPending 0
+    # entre tirar um editor de cena e ativar outro
+    if {$ed eq "" || ![winfo exists $ed]} {return}
     # cursor dentro de um bloco recolhido (Ir para linha, Localizar…): expande
     if {[foldReveal]} {$ed see insert}
     lassign [split [$ed index insert] .] l c
@@ -6184,6 +6209,7 @@ proc qc::activateTab {w} {
     treeReveal
     updateCursor
     mdApply
+    splitMark
     edRaise $w
     focus $w
 }
@@ -6234,6 +6260,47 @@ proc qc::edDrop {old} {
     unset -nocomplain ::qc::gutO($old)
 }
 
+# Monta a área de um editor (números, texto em h.t, barras, busca) no
+# quadro h e passa para ela o editor w, que é destruído.
+proc qc::hostBuild {h w} {
+    variable C
+    variable cfg
+    ttk::frame $h
+    canvas $h.gut -background $C(gutbg) -highlightthickness 0 -bd 0 \
+        -width [$::qc::gut cget -width]
+    ttk::scrollbar $h.sy -orient vertical -command [list qc::hostScroll $h yview]
+    ttk::scrollbar $h.sx -orient horizontal -command [list qc::hostScroll $h xview]
+    buildFindBar $h.find
+
+    edCreate $h.t $w
+    retarget $w $h.t
+    edDrop $w
+    destroy $w
+    catch {interp alias {} $w {}}
+
+    grid $h.gut -row 0 -column 0 -sticky nsew
+    grid $h.t -row 0 -column 1 -sticky nsew
+    grid $h.sy -row 0 -column 2 -sticky ns
+    grid $h.sx -row 1 -column 1 -sticky ew
+    grid $h.find -row 2 -column 0 -columnspan 3 -sticky ew
+    grid columnconfigure $h 1 -weight 1
+    grid rowconfigure $h 0 -weight 1
+    grid remove $h.find
+    if {$cfg(wrap)} {grid remove $h.sx}
+    bindGutter $h.gut
+    bind $h.gut <Configure> [list qc::edConfigure $h.t]
+}
+
+# Quadro que contém a área do editor w fora da barra de abas: a janela
+# desacoplada (.flN) ou o painel da divisão (.pw.svN).
+proc qc::hostFrame {w} {
+    return [winfo parent [winfo parent $w]]
+}
+
+proc qc::isSplit {host} {
+    string match .pw.sv* $host
+}
+
 proc qc::undock {{w ""} {geom ""}} {
     variable C
     variable cfg
@@ -6267,34 +6334,11 @@ proc qc::undock {{w ""} {geom ""}} {
     pack $top.head.l -side left -fill x -expand 1
     # editor | pré-visualização do Markdown (painel incluído só quando preciso)
     ttk::panedwindow $top.pw -orient horizontal
-    ttk::frame $h
-    canvas $h.gut -background $C(gutbg) -highlightthickness 0 -bd 0 \
-        -width [$::qc::gut cget -width]
-    ttk::scrollbar $h.sy -orient vertical -command [list qc::hostScroll $h yview]
-    ttk::scrollbar $h.sx -orient horizontal -command [list qc::hostScroll $h xview]
-    buildFindBar $h.find
+    hostBuild $h $w
     buildPreview $top.md $h
-
-    edCreate $h.t $w
-    retarget $w $h.t
-    edDrop $w
-    destroy $w
-    catch {interp alias {} $w {}}
-
-    grid $h.gut -row 0 -column 0 -sticky nsew
-    grid $h.t -row 0 -column 1 -sticky nsew
-    grid $h.sy -row 0 -column 2 -sticky ns
-    grid $h.sx -row 1 -column 1 -sticky ew
-    grid $h.find -row 2 -column 0 -columnspan 3 -sticky ew
-    grid columnconfigure $h 1 -weight 1
-    grid rowconfigure $h 0 -weight 1
-    grid remove $h.find
-    if {$cfg(wrap)} {grid remove $h.sx}
     $top.pw add $h -weight 1
     pack $top.head -side top -fill x
     pack $top.pw -side top -fill both -expand 1
-    bindGutter $h.gut
-    bind $h.gut <Configure> [list qc::edConfigure $h.t]
     foreach {seq cmd} $::qc::globalKeys {catch {bind $top $seq $cmd}}
     wm protocol $top WM_DELETE_WINDOW [list qc::dock $h.t]
 
@@ -6335,7 +6379,8 @@ proc qc::waitMapped {w {ms 1000}} {
 proc qc::dock {{w ""}} {
     if {$w eq ""} {set w $::qc::ed}
     if {![winfo exists $w] || [winfo parent $w] eq ".pw.ed"} {return}
-    set top [winfo toplevel $w]
+    set top [hostFrame $w]
+    set sp [isSplit [winfo parent $w]]
     set n .pw.ed.t[incr ::qc::tabSeq]
     edCreate $n $w
     retarget $w $n
@@ -6343,10 +6388,11 @@ proc qc::dock {{w ""}} {
     # ativa antes de destruir a janela: senão o Tk devolve o foco ao último
     # editor que o teve na janela principal
     activateTab $n
+    if {$sp} {splitOff}
     destroy $top
     catch {interp alias {} $w {}}
     drawTabs
-    set ::qc::status "Aba acoplada"
+    set ::qc::status [expr {$sp ? "Divisão fechada" : "Aba acoplada"}]
 }
 
 # Ctrl+Shift+T
@@ -6354,16 +6400,130 @@ proc qc::toggleDock {} {
     if {[winfo parent $::qc::ed] eq ".pw.ed"} {undock} else {dock}
 }
 
+# --- divisão do editor -------------------------------------------------------
+# Uma aba pode ficar num segundo painel da janela principal, à direita
+# (horizontal) ou abaixo (vertical) da barra de abas. Como a aba desacoplada,
+# ela sai da barra mas continua em ::qc::tabs; o painel (.pw.svN, editor em
+# .pw.svN.ed.t) fica com .pw.ed num panedwindow (.pw.spl) que ocupa o lugar
+# de .pw.ed em .pw só enquanto há divisão.
+
+# Editor que está na divisão ("" se não há).
+proc qc::splitEd {} {
+    foreach w $::qc::tabs {
+        if {[isSplit [winfo parent $w]]} {return $w}
+    }
+    return ""
+}
+
+# Leva a aba w (padrão: a ativa) para a divisão, à direita (horizontal) ou
+# abaixo (vertical). Se já está lá, só muda a orientação; outra aba que
+# estivesse lá volta para a barra.
+proc qc::splitTab {orient {w ""}} {
+    variable C
+    variable dockCur
+    if {$w eq ""} {set w $::qc::ed}
+    if {![winfo exists $w]} {return}
+    set host [winfo parent $w]
+    if {[isSplit $host]} {
+        splitLayout $orient [hostFrame $w]
+        return
+    }
+    if {$host ne ".pw.ed"} {
+        set ::qc::status "A aba está numa janela própria: acople-a antes de dividir"
+        return
+    }
+    set old [splitEd]
+    if {$old ne ""} {dock $old}
+    set docked [dockedTabs]
+    set j [lsearch -exact $docked $w]
+    set shown [expr {$w eq $dockCur}]
+
+    set sv .pw.sv[incr ::qc::tabSeq]
+    ttk::frame $sv
+    ttk::frame $sv.head -style Head.TFrame
+    frame $sv.head.bar -height 2 -background $C(trough)
+    ttk::label $sv.head.l -style Head.TLabel -anchor w
+    ttk::button $sv.head.x -text ✕ -style Head.TButton -takefocus 0 \
+        -command [list qc::dock $sv.ed.t]
+    ttk::button $sv.head.o -style Head.TButton -takefocus 0
+    pack $sv.head.bar -side top -fill x
+    pack $sv.head.x $sv.head.o -side right
+    pack $sv.head.l -side left -fill x -expand 1 -padx {6 0}
+    hostBuild $sv.ed $w
+    pack $sv.head -side top -fill x
+    pack $sv.ed -side top -fill both -expand 1
+    # a janela principal mostra a aba vizinha (antes de qualquer update: sem
+    # ela, não há editor ativo)
+    if {$shown} {
+        set docked [dockedTabs]
+        if {![llength $docked]} {lappend docked [newEditor]}
+        activateTab [lindex $docked [expr {min($j, [llength $docked] - 1)}]]
+    }
+    splitLayout $orient $sv
+    activateTab $sv.ed.t
+    floatTitle $sv.ed.t
+    drawTabs
+    set ::qc::status "Editor dividido (✕ no painel ou Ctrl+Shift+T junta de volta)"
+}
+
+# Põe .pw.ed e o painel sv lado a lado (horizontal) ou um sobre o outro.
+proc qc::splitLayout {orient sv} {
+    if {$orient ni {horizontal vertical}} {set orient horizontal}
+    if {[winfo exists .pw.spl] && [.pw.spl cget -orient] eq $orient} {return}
+    set pos ""
+    catch {set pos [.pw sashpos 0]}
+    if {[winfo exists .pw.spl]} {
+        .pw forget .pw.spl
+        destroy .pw.spl
+    } else {
+        .pw forget .pw.ed
+    }
+    # o panedwindow é criado depois dos painéis: precisa ficar abaixo deles
+    ttk::panedwindow .pw.spl -orient $orient
+    lower .pw.spl
+    .pw.spl add .pw.ed -weight 1
+    .pw.spl add $sv -weight 1
+    .pw insert 0 .pw.spl -weight 3
+    $sv.head.o configure \
+        -text [expr {$orient eq "horizontal" ? "⇅ Abaixo" : "⇆ Ao lado"}] \
+        -command [list qc::splitTab [expr {$orient eq "horizontal" ? "vertical" : "horizontal"}] $sv.ed.t]
+    update idletasks
+    if {$pos ne ""} {catch {.pw sashpos 0 $pos}}
+    set n [expr {$orient eq "horizontal" ? [winfo width .pw.spl] : [winfo height .pw.spl]}]
+    if {$n > 1} {catch {.pw.spl sashpos 0 [expr {$n / 2}]}}
+}
+
+# Desfaz o panedwindow da divisão (o painel em si é destruído por quem chama).
+proc qc::splitOff {} {
+    if {![winfo exists .pw.spl]} {return}
+    set pos ""
+    catch {set pos [.pw sashpos 0]}
+    .pw forget .pw.spl
+    destroy .pw.spl
+    .pw insert 0 .pw.ed -weight 3
+    update idletasks
+    if {$pos ne ""} {catch {.pw sashpos 0 $pos}}
+}
+
+# Faixa colorida no painel da divisão quando o editor dele é o ativo.
+proc qc::splitMark {} {
+    set e [splitEd]
+    if {$e eq ""} {return}
+    set act [expr {$e eq $::qc::ed}]
+    [hostFrame $e].head.bar configure \
+        -background [expr {$act ? $::qc::C(accent) : $::qc::C(trough)}]
+}
+
 # Título da janela de uma aba desacoplada.
 proc qc::floatTitle {w} {
     if {[winfo parent $w] eq ".pw.ed"} {return}
-    set top [winfo toplevel $w]
+    set top [hostFrame $w]
     if {![winfo exists $top.head]} {return}
     set f $::qc::TB($w,file)
     set name [expr {$f eq "" ? "Sem título" : [file tail $f]}]
     set mod [expr {[$w edit modified] ? " •" : ""}]
     set dir [expr {$f eq "" ? "" : "  —  [file dirname $f]"}]
-    wm title $top "$name$mod$dir  —  qconsole"
+    if {![isSplit [winfo parent $w]]} {wm title $top "$name$mod$dir  —  qconsole"}
     $top.head.l configure -text "$name$mod"
 }
 
@@ -6420,7 +6580,9 @@ proc qc::closeTab {w} {
     } else {
         if {$w eq $::qc::ed} {activateTab $::qc::dockCur}
         edDrop $w
-        destroy [winfo toplevel $w]
+        set top [hostFrame $w]
+        if {[isSplit [winfo parent $w]]} {splitOff}
+        destroy $top
     }
     catch {interp alias {} $w {}}
     array unset TB $w,*
@@ -6479,6 +6641,10 @@ proc qc::buildTabBar {c} {
         -command {qc::closeOtherTabs $::qc::tabMenuW}
     $m add command -label "Desacoplar em nova janela" -accelerator Ctrl+Shift+T \
         -command {qc::undock $::qc::tabMenuW}
+    $m add command -label "Abrir à direita" -accelerator Ctrl+\\ \
+        -command {qc::splitTab horizontal $::qc::tabMenuW}
+    $m add command -label "Abrir abaixo" -accelerator Ctrl+| \
+        -command {qc::splitTab vertical $::qc::tabMenuW}
     $m add separator
     $m add command -label "Copiar caminho" -command {
         set f $::qc::TB($::qc::tabMenuW,file)
@@ -6587,7 +6753,7 @@ proc qc::updateTitle {} {
     drawTabs
     if {[winfo parent $::qc::ed] ne ".pw.ed"} {
         floatTitle $::qc::ed
-        return
+        if {![isSplit [winfo parent $::qc::ed]]} {return}
     }
     set name [expr {$file eq "" ? "Sem título" : [file tail $file]}]
     set mod [expr {[$::qc::ed edit modified] ? " •" : ""}]
@@ -7268,7 +7434,8 @@ proc qc::gitPopShow {ed k} {
     label $hd.l -text $what -background $C(ui) -foreground #9a9a9a -font TkDefaultFont
     pack $hd.l -side left
     foreach {n lb cmd} [list rev Reverter [list qc::gitRevert $ed $k] \
-            cp Copiar [list qc::gitCopy $ed $k]] {
+            cp Copiar [list qc::gitCopy $ed $k] \
+            df Comparar [list qc::diffHead $ed [expr {max($c, 1)}]]] {
         if {$n eq "cp" && $b == 0} {continue}
         label $hd.$n -text $lb -background $C(ui) -foreground $C(mdlink) \
             -font TkDefaultFont -cursor hand2 -padx 6
@@ -7361,6 +7528,1184 @@ proc qc::gitRevert {ed k} {
     set ::qc::status "Trecho revertido para o HEAD"
 }
 
+# ---------------------------------------------------------------------------
+# Comparação de duas versões (diff)
+# ---------------------------------------------------------------------------
+# Janela .dfN com dois lados (L e R) lado a lado ou um sobre o outro
+# (cfg(difforient)). Cada lado é um widget text com o conteúdo inteiro
+# (terminado em \n; ver DF(<top>,X,nl)), números de linha e setas (» «)
+# que levam um trecho para o outro lado quando ele é editável. Lado a lado,
+# uma faixa entre os dois liga os trechos correspondentes. O diff é o do git
+# (diff --no-index entre temporários), refeito em segundo plano a cada
+# alteração; as alterações vão para a aba/arquivo de origem com Aplicar.
+#   DF(<top>,X,t)     widget text do lado X (L ou R)
+#   DF(<top>,X,edit)  lado editável
+#   DF(<top>,X,tab)   aba de onde veio o texto ("" se nenhuma)
+#   DF(<top>,X,file)  arquivo gravado ao aplicar, quando não há aba
+#   DF(<top>,X,base)  texto da aba/arquivo ao abrir (ou ao aplicar)
+#   DF(<top>,X,orig)  conteúdo do widget correspondente a base
+#   DF(<top>,X,nl)    base terminava com \n
+#   DF(<top>,hunks)   {inícioL nL inícioR nR}; n = 0: linhas só no outro lado
+#   DF(<top>,drv)     lado que comanda a rolagem (o último sob o mouse)
+#   DF(<top>,cur)     trecho atual (F7 / Shift+F7)
+#   DF(<top>,stale)   texto alterado depois do último diff
+
+namespace eval qc {
+    variable DF
+    array set DF {}
+}
+
+# Repositório do diretório dir: {raiz prefixo} (prefixo = caminho de dir
+# dentro do repositório, terminado em /), ou {} fora de um repositório.
+proc qc::gitRepo {dir} {
+    if {$::qc::gitExe eq "" || ![file isdirectory $dir]} {return {}}
+    if {[catch {
+        exec $::qc::gitExe -C $dir rev-parse --show-toplevel --show-prefix 2>@1
+    } out]} {
+        return {}
+    }
+    set ls [split $out \n]
+    return [list [lindex $ls 0] [lindex $ls 1]]
+}
+
+# Conteúdo de rev:path (path relativo à raiz): {1 texto}, ou {0 erro}.
+proc qc::gitShow {root rev path} {
+    if {[catch {
+        set ch [open |[list $::qc::gitExe -C $root show $rev:$path 2>@1] r]
+        setEncoding $ch
+        set data [read $ch]
+        close $ch
+    } err]} {
+        return [list 0 $err]
+    }
+    return [list 1 $data]
+}
+
+# Lado de uma comparação: title, text e, opcionais, edit, tab, file, path
+# (nome usado para a largura do Tab).
+proc qc::dfSpec {title text args} {
+    return [dict merge [dict create title $title text $text edit 0 tab "" file "" path ""] $args]
+}
+
+proc qc::diffOpen {L R title} {
+    variable C
+    variable cfg
+    variable DF
+    if {$::qc::gitExe eq ""} {
+        set ::qc::status "A comparação usa o git, que não foi encontrado"
+        return ""
+    }
+    set top .df[incr ::qc::tabSeq]
+    toplevel $top -background $C(ui)
+    wm withdraw $top
+    wm title $top "$title  —  qconsole"
+    set sw [winfo screenwidth .]
+    set sh [winfo screenheight .]
+    set gw [expr {min(1500, $sw * 9 / 10)}]
+    set gh [expr {min(950, $sh * 8 / 10)}]
+    wm geometry $top ${gw}x$gh+[expr {$sw / 20}]+[expr {$sh / 12}]
+    wm minsize $top 500 300
+    array set DF [list $top,cur -1 $top,hunks {} $top,drv L $top,busy "" \
+        $top,after "" $top,draw 0 $top,stale 1 $top,again 0]
+    # cores da faixa entre os lados: {preenchimento contorno} por tipo
+    foreach {k col} [list add $C(gitadd) del #c0504d mod $C(gitmod)] {
+        set DF($top,col,$k) [list [blend $col $C(ui) 0.3] [blend $col $C(ui) 0.8]]
+    }
+
+    set b [ttk::frame $top.bar -padding {6 4}]
+    ttk::button $b.prev -text "▲ Anterior" -takefocus 0 -command [list qc::dfGo $top -1]
+    ttk::button $b.next -text "▼ Próxima" -takefocus 0 -command [list qc::dfGo $top 1]
+    ttk::label $b.n -width 22
+    pack $b.prev $b.next -side left -padx {0 4}
+    pack $b.n -side left -padx 8
+    ttk::button $b.apply -text "Aplicar" -takefocus 0 -command [list qc::dfApply $top] \
+        -state disabled
+    ttk::button $b.or -takefocus 0
+    ttk::checkbutton $b.ws -text "Ignorar espaços" -takefocus 0 \
+        -variable ::qc::cfg(diffws) -command [list qc::dfSched $top 0]
+    pack $b.apply $b.or $b.ws -side right -padx {4 0}
+    if {[dict get $R edit]} {
+        ttk::button $b.toR -text "Tudo da esquerda »" -takefocus 0 \
+            -command [list qc::dfAcceptAll $top L]
+        pack $b.toR -side right -padx {4 0}
+    }
+    if {[dict get $L edit]} {
+        ttk::button $b.toL -text "« Tudo da direita" -takefocus 0 \
+            -command [list qc::dfAcceptAll $top R]
+        pack $b.toL -side right -padx {4 0}
+    }
+    if {![dict get $L edit] && ![dict get $R edit]} {pack forget $b.apply}
+    pack $b -side top -fill x
+
+    dfSide $top L $L
+    dfSide $top R $R
+    canvas $top.c -width 44 -background $C(ui) -highlightthickness 0 -bd 0
+    bind $top.c <MouseWheel> [list qc::dfWheel $top %D]
+    catch {bind $top.c <Button-4> [list qc::dfWheel $top 120]}
+    catch {bind $top.c <Button-5> [list qc::dfWheel $top -120]}
+    dfLayout $top $cfg(difforient)
+
+    bind $top <F7> [list qc::dfGo $top 1]
+    bind $top <Shift-F7> [list qc::dfGo $top -1]
+    bind $top <Control-s> [list qc::dfApply $top]
+    bind $top <Escape> [list qc::dfClose $top]
+    bind $top <Destroy> [list apply {{top w} {
+        if {$w ne $top} {return}
+        after cancel $::qc::DF($top,after)
+        if {$::qc::DF($top,busy) ne ""} {catch {close $::qc::DF($top,busy)}}
+        array unset ::qc::DF $top,*
+    }} $top %W]
+    wm protocol $top WM_DELETE_WINDOW [list qc::dfClose $top]
+    wm deiconify $top
+    raise $top
+    dfSched $top 0
+    focus [expr {[dict get $R edit] ? "$top.r.t" : "$top.l.t"}]
+    return $top
+}
+
+proc qc::dfSide {top X spec} {
+    variable C
+    variable DF
+    set f [ttk::frame $top.[string tolower $X]]
+    set ro [expr {[dict get $spec edit] ? "" : "  (somente leitura)"}]
+    ttk::label $f.h -style Head.TLabel -anchor w -text "[dict get $spec title]$ro"
+    canvas $f.g -background $C(gutbg) -highlightthickness 0 -bd 0 -width 50
+    set id [langForFileAny [dict get $spec path]]
+    set ind [expr {$id ne "" ? [lget indent $id] : 4}]
+    if {![string is integer -strict $ind]} {set ind 4}
+    set t [text $f.t -background $C(edbg) -foreground $C(edfg) \
+        -insertbackground $C(caret) -insertwidth 2 -selectbackground $C(sel) \
+        -selectforeground {} -inactiveselectbackground $C(sel) \
+        -font QcMono -undo 1 -maxundo 0 -autoseparators 1 -wrap none \
+        -bd 0 -highlightthickness 0 -padx 6 -pady 4 -tabstyle wordprocessor \
+        -tabs [expr {$ind * [font measure QcMono 0]}] \
+        -yscrollcommand [list qc::dfYs $top $X] -xscrollcommand [list qc::dfXs $top $X]]
+    ttk::scrollbar $f.sy -orient vertical -command [list $t yview]
+    ttk::scrollbar $f.sx -orient horizontal -command [list $t xview]
+    grid $f.h - - -sticky ew
+    grid $f.g $t $f.sy -sticky nsew
+    grid x $f.sx x -sticky ew
+    grid columnconfigure $f 1 -weight 1
+    grid rowconfigure $f 1 -weight 1
+
+    set data [dict get $spec text]
+    set DF($top,$X,base) $data
+    set DF($top,$X,nl) [expr {$data eq "" || [string index $data end] eq "\n"}]
+    if {!$DF($top,$X,nl)} {append data \n}
+    $t insert 1.0 $data
+    $t edit reset
+    $t edit modified 0
+    $t mark set insert 1.0
+    set DF($top,$X,orig) $data
+    set DF($top,$X,t) $t
+    set DF($top,$X,edit) [dict get $spec edit]
+    set DF($top,$X,tab) [dict get $spec tab]
+    set DF($top,$X,file) [dict get $spec file]
+    if {!$DF($top,$X,edit)} {$t configure -state disabled -insertwidth 0}
+
+    $t tag configure dadd -background [blend $C(gitadd) $C(edbg) 0.25]
+    $t tag configure ddel -background [blend #c0504d $C(edbg) 0.25]
+    $t tag configure dmod -background [blend $C(gitmod) $C(edbg) 0.22]
+    $t tag configure wch -background [blend $C(gitmod) $C(edbg) 0.55]
+    $t tag raise sel
+
+    bind $t <<Modified>> [list qc::dfModified $top $X]
+    bind $t <Configure> [list qc::dfDrawSched $top]
+    foreach w [list $t $f.g $f.sy $f.sx] {
+        bind $w <Enter> [list set ::qc::DF($top,drv) $X]
+    }
+    bind $t <FocusIn> [list set ::qc::DF($top,drv) $X]
+    bind $t <Control-MouseWheel> {qc::zoom [expr {%D > 0 ? 1 : -1}]; break}
+    bind $f.g <MouseWheel> [list qc::dfWheel $top %D $X]
+    catch {bind $f.g <Button-4> [list qc::dfWheel $top 120 $X]}
+    catch {bind $f.g <Button-5> [list qc::dfWheel $top -120 $X]}
+}
+
+proc qc::dfWheel {top d {X ""}} {
+    if {$X ne ""} {set ::qc::DF($top,drv) $X}
+    $::qc::DF($top,$::qc::DF($top,drv),t) yview scroll [expr {$d > 0 ? -3 : 3}] units
+}
+
+# Lado a lado (horizontal) ou um sobre o outro (vertical).
+proc qc::dfLayout {top orient} {
+    if {$orient ni {horizontal vertical}} {set orient horizontal}
+    set ::qc::cfg(difforient) $orient
+    if {[winfo exists $top.pw]} {
+        foreach p [$top.pw panes] {$top.pw forget $p}
+        destroy $top.pw
+    }
+    ttk::panedwindow $top.pw -orient $orient
+    lower $top.pw
+    $top.pw add $top.l -weight 1
+    if {$orient eq "horizontal"} {$top.pw add $top.c -weight 0}
+    $top.pw add $top.r -weight 1
+    pack $top.pw -side top -fill both -expand 1
+    set other [expr {$orient eq "horizontal" ? "vertical" : "horizontal"}]
+    $top.bar.or configure -text [expr {$orient eq "horizontal" ? "⇅ Um sobre o outro" : "⇆ Lado a lado"}] \
+        -command [list qc::dfLayout $top $other]
+    update idletasks
+    if {$orient eq "horizontal"} {
+        set w [expr {([winfo width $top.pw] - 44) / 2}]
+        if {$w > 50} {
+            catch {$top.pw sashpos 0 $w}
+            catch {$top.pw sashpos 1 [expr {$w + 44}]}
+        }
+    } else {
+        set h [expr {[winfo height $top.pw] / 2}]
+        if {$h > 50} {catch {$top.pw sashpos 0 $h}}
+    }
+    dfDrawSched $top
+}
+
+proc qc::dfModified {top X} {
+    set t $::qc::DF($top,$X,t)
+    if {![$t edit modified]} {return}
+    $t edit modified 0
+    set ::qc::DF($top,stale) 1
+    dfSched $top
+}
+
+proc qc::dfSched {top {ms 300}} {
+    variable DF
+    if {![info exists DF($top,after)]} {return}
+    set DF($top,stale) 1
+    after cancel $DF($top,after)
+    # tclint-disable-next-line command-args
+    set DF($top,after) [after $ms [list qc::dfDiff $top]]
+}
+
+proc qc::dfDiff {top} {
+    variable DF
+    if {![info exists DF($top,after)]} {return}
+    set DF($top,after) ""
+    if {$DF($top,busy) ne ""} {set DF($top,again) 1; return}
+    set n [string trimleft $top .]
+    set files {}
+    foreach X {L R} {
+        set p [file join [tmpDir] $n.$X]
+        writeFile $p [$DF($top,$X,t) get 1.0 end-1c]
+        lappend files $p
+    }
+    set cmd [list $::qc::gitExe diff --no-index --no-color --no-ext-diff -U0 \
+        --diff-algorithm=histogram]
+    if {$::qc::cfg(diffws)} {lappend cmd -w}
+    if {[catch {open |[list {*}$cmd {*}$files 2>@1] r} ch]} {
+        set ::qc::status "Erro ao comparar: $ch"
+        return
+    }
+    fconfigure $ch -blocking 0
+    setEncoding $ch
+    set DF($top,busy) $ch
+    set DF($top,out) ""
+    set DF($top,again) 0
+    chan event $ch readable [list qc::dfRead $top $ch]
+}
+
+proc qc::dfRead {top ch} {
+    variable DF
+    if {![info exists DF($top,busy)]} {catch {close $ch}; return}
+    append DF($top,out) [read $ch]
+    if {![eof $ch]} {return}
+    catch {close $ch} ;# o git sai com 1 quando há diferenças
+    set DF($top,busy) ""
+    if {$DF($top,again)} {
+        dfSched $top 0
+        return
+    }
+    dfParse $top $DF($top,out)
+}
+
+proc qc::dfParse {top out} {
+    variable DF
+    set hunks {}
+    foreach ln [split $out \n] {
+        if {[regexp {^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@} $ln -> a b c d]} {
+            if {$b eq ""} {set b 1}
+            if {$d eq ""} {set d 1}
+            # n = 0: o git dá a linha anterior ao ponto de inserção
+            if {$b == 0} {incr a}
+            if {$d == 0} {incr c}
+            lappend hunks [list $a $b $c $d]
+        }
+    }
+    set DF($top,hunks) $hunks
+    set DF($top,stale) [expr {$DF($top,after) ne ""}]
+    set n [llength $hunks]
+    if {$DF($top,cur) >= $n} {set DF($top,cur) [expr {$n - 1}]}
+    dfRender $top
+    if {[info exists DF($top,goto)]} {
+        lassign $DF($top,goto) X line
+        unset DF($top,goto)
+        set k 0
+        foreach h $hunks {
+            lassign $h a b c d
+            set e [expr {$X eq "L" ? $a + $b : $c + $d}]
+            if {$e >= $line} {break}
+            incr k
+        }
+        if {$k < $n} {
+            set DF($top,cur) $k
+            dfShow $top $k
+        }
+    } elseif {$DF($top,cur) < 0 && $n} {
+        # primeira vez: vai para a primeira diferença
+        set DF($top,cur) 0
+        dfShow $top 0
+    }
+}
+
+proc qc::dfRender {top} {
+    variable DF
+    set L $DF($top,L,t)
+    set R $DF($top,R,t)
+    foreach t [list $L $R] {
+        foreach g {dadd ddel dmod wch} {$t tag remove $g 1.0 end}
+    }
+    foreach h $DF($top,hunks) {
+        lassign $h a b c d
+        if {$b == 0} {
+            $R tag add dadd $c.0 [expr {$c + $d}].0
+        } elseif {$d == 0} {
+            $L tag add ddel $a.0 [expr {$a + $b}].0
+        } else {
+            $L tag add dmod $a.0 [expr {$a + $b}].0
+            $R tag add dmod $c.0 [expr {$c + $d}].0
+            for {set i 0} {$i < min($b, $d, 300)} {incr i} {
+                dfWords $L [expr {$a + $i}] $R [expr {$c + $i}]
+            }
+        }
+    }
+    dfStatus $top
+    dfDrawSched $top
+}
+
+# Dentro de duas linhas alteradas, destaca o trecho que difere (do primeiro
+# ao último caractere diferente, estendido até os limites das palavras).
+proc qc::dfWords {L l R r} {
+    set s1 [$L get $l.0 "$l.0 lineend"]
+    set s2 [$R get $r.0 "$r.0 lineend"]
+    set n1 [string length $s1]
+    set n2 [string length $s2]
+    if {$n1 > 2000 || $n2 > 2000 || $s1 eq $s2} {return}
+    set m [expr {min($n1, $n2)}]
+    set p 0
+    while {$p < $m && [string index $s1 $p] eq [string index $s2 $p]} {incr p}
+    set q 0
+    while {$q < $m - $p && [string index $s1 end-$q] eq [string index $s2 end-$q]} {incr q}
+    # linha toda diferente: o fundo da linha já basta
+    if {$p == 0 && $q == 0} {return}
+    while {$p > 0 && [string is wordchar [string index $s1 [expr {$p - 1}]]]} {incr p -1}
+    while {$q > 0 && [string is wordchar [string index $s1 end-[expr {$q - 1}]]]
+           && [string is wordchar [string index $s2 end-[expr {$q - 1}]]]} {incr q -1}
+    if {$n1 - $q > $p} {$L tag add wch $l.$p $l.[expr {$n1 - $q}]}
+    if {$n2 - $q > $p} {$R tag add wch $r.$p $r.[expr {$n2 - $q}]}
+}
+
+proc qc::dfDirty {top} {
+    variable DF
+    foreach X {L R} {
+        if {$DF($top,$X,edit) && [$DF($top,$X,t) get 1.0 end-1c] ne $DF($top,$X,orig)} {return 1}
+    }
+    return 0
+}
+
+proc qc::dfStatus {top} {
+    variable DF
+    set n [llength $DF($top,hunks)]
+    set k $DF($top,cur)
+    if {$n == 0} {
+        set msg "Sem diferenças"
+    } elseif {$k >= 0} {
+        set msg "Diferença [expr {$k + 1}] de $n"
+    } else {
+        set msg "$n diferença[expr {$n > 1 ? "s" : ""}]"
+    }
+    $top.bar.n configure -text $msg
+    $top.bar.apply configure -state [expr {[dfDirty $top] ? "normal" : "disabled"}]
+}
+
+# --- rolagem ----------------------------------------------------------------
+
+proc qc::dfYs {top X args} {
+    variable DF
+    if {![info exists DF($top,$X,t)]} {return}
+    $top.[string tolower $X].sy set {*}$args
+    if {$DF($top,drv) eq $X} {dfSync $top $X}
+    dfDrawSched $top
+}
+
+proc qc::dfXs {top X args} {
+    variable DF
+    if {![info exists DF($top,$X,t)]} {return}
+    $top.[string tolower $X].sx set {*}$args
+    if {$DF($top,drv) eq $X} {
+        set O [expr {$X eq "L" ? "R" : "L"}]
+        $DF($top,$O,t) xview moveto [lindex $args 0]
+    }
+}
+
+# Linha (fracionária) do lado X -> linha correspondente do outro lado.
+proc qc::dfMap {top X x} {
+    set off 0
+    foreach h $::qc::DF($top,hunks) {
+        lassign $h a b c d
+        if {$X eq "L"} {
+            lassign [list $a $b $c $d] s1 n1 s2 n2
+        } else {
+            lassign [list $c $d $a $b] s1 n1 s2 n2
+        }
+        if {$x < $s1} {return [expr {$x - $s1 + $s2}]}
+        if {$x < $s1 + $n1} {return [expr {$s2 + ($x - $s1) * double($n2) / $n1}]}
+        set off [expr {$s2 + $n2 - $s1 - $n1}]
+    }
+    return [expr {$x + $off}]
+}
+
+# O outro lado acompanha a rolagem do lado X.
+proc qc::dfSync {top X} {
+    variable DF
+    set t $DF($top,$X,t)
+    set o $DF($top,[expr {$X eq "L" ? "R" : "L"}],t)
+    if {[lindex [$t yview] 0] <= 0} {
+        $o yview moveto 0
+        return
+    }
+    set i [$t index @0,0]
+    set ln [lindex [split $i .] 0]
+    set frac 0.0
+    set dl [$t dlineinfo $i]
+    if {$dl ne "" && [lindex $dl 3] > 0} {
+        set frac [expr {max(0.0, min(1.0, double(4 - [lindex $dl 1]) / [lindex $dl 3]))}]
+    }
+    set m [dfMap $top $X [expr {$ln + $frac}]]
+    set mi [expr {int(floor($m))}]
+    set mf [expr {$m - $mi}]
+    if {$mi < 1} {
+        set mi 1
+        set mf 0
+    }
+    $o yview $mi.0
+    if {$mf > 0} {
+        set dl [$o dlineinfo $mi.0]
+        if {$dl ne ""} {$o yview scroll [expr {int($mf * [lindex $dl 3])}] pixels}
+    }
+}
+
+# --- desenho: números de linha, setas e ligações ---------------------------
+
+proc qc::dfDrawSched {top} {
+    variable DF
+    if {![info exists DF($top,draw)] || $DF($top,draw)} {return}
+    set DF($top,draw) 1
+    # tclint-disable-next-line command-args
+    after idle [list qc::dfDraw $top]
+}
+
+proc qc::dfDraw {top} {
+    variable DF
+    if {![winfo exists $top] || ![info exists DF($top,draw)]} {return}
+    set DF($top,draw) 0
+    dfGutter $top L
+    dfGutter $top R
+    dfConn $top
+}
+
+# Primeira e última linha à vista no widget t.
+proc qc::dfVisible {t} {
+    list [lindex [split [$t index @0,0] .] 0] \
+        [lindex [split [$t index @0,[winfo height $t]] .] 0]
+}
+
+# y do topo da linha no widget t (fora da vista: logo acima ou abaixo).
+proc qc::dfY {t line} {
+    set dl [$t dlineinfo $line.0]
+    if {$dl ne ""} {return [lindex $dl 1]}
+    set top [lindex [split [$t index @0,0] .] 0]
+    if {$line <= $top} {return -4}
+    return [expr {[winfo height $t] + 4}]
+}
+
+proc qc::dfGutter {top X} {
+    variable DF
+    variable C
+    set t $DF($top,$X,t)
+    set g [winfo parent $t].g
+    $g delete all
+    set n [expr {[lindex [split [$t index end-1c] .] 0] - 1}]
+    if {[$t get end-2c] ne "\n"} {incr n}
+    set w [expr {[font measure QcMono [string repeat 9 [expr {max(3, [string length $n])}]]] + 24}]
+    if {[$g cget -width] != $w} {$g configure -width $w}
+    set H [winfo height $t]
+    set lh [font metrics QcMono -linespace]
+    set ln [lindex [split [$t index @0,0] .] 0]
+    while {$ln <= $n} {
+        set dl [$t dlineinfo $ln.0]
+        if {$dl eq ""} {break}
+        $g create text [expr {$w - 16}] [lindex $dl 1] -anchor ne -text $ln \
+            -font QcMono -fill $C(gutfg)
+        incr ln
+    }
+    set O [expr {$X eq "L" ? "R" : "L"}]
+    set arrows $DF($top,$O,edit)
+    lassign [dfVisible $t] v0 v1
+    set k -1
+    foreach h $DF($top,hunks) {
+        incr k
+        lassign $h a b c d
+        if {$X eq "L"} {
+            set s $a
+            set cnt $b
+        } else {
+            set s $c
+            set cnt $d
+        }
+        if {$s + $cnt < $v0 || $s > $v1 + 1} {continue}
+        set y0 [dfY $t $s]
+        set y1 [expr {$cnt ? [dfY $t [expr {$s + $cnt}]] : $y0}]
+        if {$y1 >= -4 && $y0 <= $H + 4} {
+            # trecho atual: barra à esquerda
+            if {$k == $DF($top,cur)} {
+                $g create rectangle 0 $y0 3 [expr {max($y1, $y0 + 2)}] -fill $C(accent) -outline ""
+            }
+            # linhas só do outro lado: um traço no ponto correspondente
+            if {!$cnt} {
+                $g create line 0 $y0 $w $y0 -fill [expr {$X eq "L" ? $C(gitadd) : "#c0504d"}]
+            }
+            if {$arrows} {
+                set ya [expr {max($y0, 0) + $lh / 2}]
+                $g create text [expr {$w - 7}] $ya -anchor center \
+                    -text [expr {$X eq "L" ? "»" : "«"}] -fill $C(edfg) -font QcMonoB \
+                    -tags [list arr h$k]
+                $g bind h$k <1> [list qc::dfAccept $top $k $X]
+            }
+        }
+    }
+    $g bind arr <Enter> [list $g configure -cursor hand2]
+    $g bind arr <Leave> [list $g configure -cursor {}]
+}
+
+# Faixa entre os lados (lado a lado): liga cada trecho ao correspondente.
+proc qc::dfConn {top} {
+    variable DF
+    variable C
+    set cv $top.c
+    $cv delete all
+    if {![winfo ismapped $cv]} {return}
+    set L $DF($top,L,t)
+    set R $DF($top,R,t)
+    set W [winfo width $cv]
+    set H [winfo height $cv]
+    set dl [expr {[winfo rooty $L] - [winfo rooty $cv]}]
+    set dr [expr {[winfo rooty $R] - [winfo rooty $cv]}]
+    lassign [dfVisible $L] l0 l1
+    lassign [dfVisible $R] r0 r1
+    foreach h $DF($top,hunks) {
+        lassign $h a b c d
+        # fora da vista nos dois lados
+        if {($a + $b < $l0 && $c + $d < $r0) || ($a > $l1 && $c > $r1)} {continue}
+        set y0 [expr {[dfY $L $a] + $dl}]
+        set y1 [expr {($b ? [dfY $L [expr {$a + $b}]] : [dfY $L $a]) + $dl}]
+        set z0 [expr {[dfY $R $c] + $dr}]
+        set z1 [expr {($d ? [dfY $R [expr {$c + $d}]] : [dfY $R $c]) + $dr}]
+        if {max($y1, $z1) < 0 || min($y0, $z0) > $H} {continue}
+        lassign $DF($top,col,[expr {$b == 0 ? "add" : ($d == 0 ? "del" : "mod")}]) fill out
+        $cv create polygon 0 $y0 $W $z0 $W $z1 0 $y1 -fill $fill -outline $out
+    }
+}
+
+# --- navegação e ações ---------------------------------------------------
+
+proc qc::dfGo {top dir} {
+    variable DF
+    set n [llength $DF($top,hunks)]
+    if {!$n} {return}
+    set k [expr {$DF($top,cur) + $dir}]
+    if {$DF($top,cur) < 0} {set k [expr {$dir > 0 ? 0 : $n - 1}]}
+    if {$k < 0 || $k >= $n} {
+        set ::qc::status [expr {$k < 0 ? "Primeira diferença" : "Última diferença"}]
+        return
+    }
+    set DF($top,cur) $k
+    dfShow $top $k
+}
+
+proc qc::dfShow {top k} {
+    variable DF
+    lassign [lindex $DF($top,hunks) $k] a b c d
+    set L $DF($top,L,t)
+    set R $DF($top,R,t)
+    set DF($top,drv) L
+    $L yview [expr {max(1, $a - 4)}].0
+    dfSync $top L
+    foreach t [list $L $R] s [list $a $c] {$t mark set insert $s.0}
+    dfStatus $top
+    dfDrawSched $top
+}
+
+# Leva o trecho k do lado X para o outro (desfazível com Ctrl+Z lá).
+proc qc::dfAccept {top k X} {
+    variable DF
+    if {$DF($top,stale)} {
+        set ::qc::status "Comparando… tente de novo"
+        return
+    }
+    lassign [lindex $DF($top,hunks) $k] a b c d
+    set O [expr {$X eq "L" ? "R" : "L"}]
+    if {!$DF($top,$O,edit)} {return}
+    if {$X eq "L"} {
+        lassign [list $a $b $c $d] s1 n1 s2 n2
+    } else {
+        lassign [list $c $d $a $b] s1 n1 s2 n2
+    }
+    set src $DF($top,$X,t)
+    set dst $DF($top,$O,t)
+    set txt [expr {$n1 ? [$src get $s1.0 [expr {$s1 + $n1}].0] : ""}]
+    $dst edit separator
+    $dst configure -autoseparators 0
+    if {$n2} {$dst delete $s2.0 [expr {$s2 + $n2}].0}
+    if {$txt ne ""} {$dst insert $s2.0 $txt}
+    $dst configure -autoseparators 1
+    $dst edit separator
+    $dst mark set insert $s2.0
+    set DF($top,cur) [expr {$k - 1}]
+    dfSched $top 0
+}
+
+proc qc::dfAcceptAll {top X} {
+    variable DF
+    set O [expr {$X eq "L" ? "R" : "L"}]
+    set dst $DF($top,$O,t)
+    $dst edit separator
+    $dst configure -autoseparators 0
+    $dst delete 1.0 end
+    $dst insert 1.0 [$DF($top,$X,t) get 1.0 end-1c]
+    $dst configure -autoseparators 1
+    $dst edit separator
+    dfSched $top 0
+}
+
+# Grava os lados alterados na aba (como uma edição desfazível) ou no arquivo.
+proc qc::dfApply {top} {
+    variable DF
+    set done 0
+    foreach X {L R} {
+        if {!$DF($top,$X,edit)} {continue}
+        set data [$DF($top,$X,t) get 1.0 end-1c]
+        if {$data eq $DF($top,$X,orig)} {continue}
+        set out $data
+        if {!$DF($top,$X,nl) && [string index $out end] eq "\n"} {
+            set out [string range $out 0 end-1]
+        }
+        set tab $DF($top,$X,tab)
+        if {$tab ne ""} {set tab [edResolve $tab]}
+        if {$tab ne "" && [winfo exists $tab]} {
+            if {[$tab get 1.0 end-1c] ne $DF($top,$X,base)} {
+                set r [tk_messageBox -parent $top -icon warning -type yesno \
+                    -title "Aplicar" -message "A aba foi alterada depois de abrir a comparação." \
+                    -detail "Substituir o conteúdo dela pelo da comparação?"]
+                if {$r ne "yes"} {continue}
+            }
+            edReplace $tab $out
+        } elseif {$DF($top,$X,file) ne ""} {
+            if {[catch {writeFile $DF($top,$X,file) $out} err]} {
+                tk_messageBox -parent $top -icon error -title "Aplicar" -message $err
+                continue
+            }
+        } else {
+            continue
+        }
+        set DF($top,$X,base) $out
+        set DF($top,$X,orig) $data
+        incr done
+    }
+    dfStatus $top
+    if {$done} {
+        set ::qc::status [expr {$DF($top,R,tab) ne "" || $DF($top,L,tab) ne ""
+            ? "Alterações aplicadas na aba (falta salvar o arquivo)" : "Alterações gravadas"}]
+    }
+}
+
+proc qc::dfClose {top} {
+    if {[dfDirty $top]} {
+        set r [tk_messageBox -parent $top -icon question -type yesnocancel -title "Comparação" \
+            -message "Aplicar as alterações antes de fechar?"]
+        if {$r eq "cancel"} {return}
+        if {$r eq "yes"} {
+            dfApply $top
+            if {[dfDirty $top]} {return}
+        }
+    }
+    destroy $top
+}
+
+# Troca o texto do editor w por new, mexendo só nas linhas que mudaram (o
+# resto fica intacto: cursor, dobras, destaque); desfazível de uma vez.
+proc qc::edReplace {w new} {
+    set old [$w get 1.0 end-1c]
+    if {$old eq $new} {return}
+    set ol [split $old \n]
+    set nl [split $new \n]
+    set m [expr {min([llength $ol], [llength $nl])}]
+    set p 0
+    while {$p < $m && [lindex $ol $p] eq [lindex $nl $p]} {incr p}
+    set q 0
+    while {$q < $m - $p && [lindex $ol end-$q] eq [lindex $nl end-$q]} {incr q}
+    set lo [string length $old]
+    set ln [string length $new]
+    set pc [string length [join [lrange $ol 0 [expr {$p - 1}]] \n]]
+    if {$p > 0} {incr pc}
+    set sc [string length [join [lrange $ol end-[expr {$q - 1}] end] \n]]
+    if {$q > 0} {incr sc}
+    if {$q == 0} {set sc 0}
+    set pc [expr {min($pc, $lo, $ln)}]
+    set sc [expr {min($sc, $lo - $pc, $ln - $pc)}]
+    if {[string range $old 0 $pc-1] ne [string range $new 0 $pc-1]
+        || [string range $old $lo-$sc end] ne [string range $new $ln-$sc end]} {
+        set pc 0
+        set sc 0
+    }
+    set mid [string range $new $pc [expr {$ln - $sc - 1}]]
+    $w edit separator
+    $w configure -autoseparators 0
+    set i1 [$w index "1.0 + $pc chars"]
+    set i2 [$w index "end-1c - $sc chars"]
+    if {[$w compare $i1 < $i2]} {$w delete $i1 $i2}
+    if {$mid ne ""} {$w insert $i1 $mid}
+    $w configure -autoseparators 1
+    $w edit separator
+    gitSched $w 0
+}
+
+# --- pontos de entrada ------------------------------------------------------
+
+# Aba w (padrão: a ativa) × versão no HEAD; line: vai ao trecho dessa linha.
+proc qc::diffHead {{w ""} {line 0}} {
+    variable TB
+    if {$w eq ""} {set w $::qc::ed}
+    gitPopHide
+    set f $TB($w,file)
+    if {$f eq ""} {
+        set ::qc::status "Salve o arquivo para compará-lo com o git"
+        return
+    }
+    set repo [gitRepo [file dirname $f]]
+    if {![llength $repo]} {
+        set ::qc::status "O arquivo não está num repositório git"
+        return
+    }
+    lassign $repo root prefix
+    set rel $prefix[file tail $f]
+    lassign [gitShow $root HEAD $rel] ok data
+    set tail [file tail $f]
+    if {!$ok} {
+        set data ""
+        set lt "$tail — não existe no HEAD"
+    } else {
+        set lt "$tail — HEAD"
+    }
+    set top [diffOpen [dfSpec $lt $data path $f] \
+        [dfSpec "$tail — atual" [$w get 1.0 end-1c] edit 1 tab $w path $f] "$tail: HEAD × atual"]
+    if {$top ne "" && $line > 0} {set ::qc::DF($top,goto) [list R $line]}
+    return $top
+}
+
+# Aba ativa × outro arquivo escolhido.
+proc qc::diffWithFile {} {
+    variable TB
+    set w $::qc::ed
+    set f $TB($w,file)
+    set p [tk_getOpenFile -parent . -title "Comparar com…" \
+        -initialdir [expr {$f ne "" ? [file dirname $f] : [pwd]}]]
+    if {$p eq ""} {return}
+    set p [file normalize $p]
+    set o [tabForFile $p]
+    if {$o ne ""} {
+        set L [dfSpec [file tail $p] [$o get 1.0 end-1c] edit 1 tab $o path $p]
+    } elseif {[catch {readFile $p} data]} {
+        set ::qc::status "Não foi possível ler: $data"
+        return
+    } else {
+        set L [dfSpec [file tail $p] $data edit 1 file $p path $p]
+    }
+    set name [expr {$f eq "" ? "Sem título" : [file tail $f]}]
+    diffOpen $L [dfSpec $name [$w get 1.0 end-1c] edit 1 tab $w path $f] \
+        "[file tail $p] × $name"
+}
+
+# ---------------------------------------------------------------------------
+# Histórico do git
+# ---------------------------------------------------------------------------
+# Janela .ghN com os commits do arquivo ativo (seguindo renomeações) ou do
+# repositório todo; embaixo, os arquivos e a mensagem do commit selecionado.
+# Tudo é lido do git em segundo plano.
+#   GH(<top>,root)    raiz do repositório
+#   GH(<top>,path)    arquivo acompanhado, relativo à raiz ("" = repositório)
+#   GH(<top>,log)     canal do git log ("" quando terminou)
+#   GH(<top>,buf)     saída do log ainda não processada
+#   GH(<top>,rows)    {hash curto data autor assunto} de cada commit, em ordem
+#   GH(<top>,p,<H>)   {caminho anterior} do arquivo acompanhado no commit H
+#   GH(<top>,show)    canal do git show do commit selecionado
+#   GH(<top>,f,<id>)  {situação caminho anterior} de um arquivo do commit
+
+namespace eval qc {
+    variable GH
+    array set GH {}
+}
+
+proc qc::gitHistory {{whole 0}} {
+    variable GH
+    variable C
+    variable cfg
+    if {$::qc::gitExe eq ""} {
+        set ::qc::status "git não encontrado"
+        return
+    }
+    set f $::qc::TB($::qc::ed,file)
+    if {!$whole && $f eq ""} {
+        set ::qc::status "Salve o arquivo para ver o histórico dele"
+        return
+    }
+    if {$f ne ""} {
+        set dir [file dirname $f]
+    } elseif {$cfg(folder) ne ""} {
+        set dir $cfg(folder)
+    } else {
+        set dir [pwd]
+    }
+    set repo [gitRepo $dir]
+    if {![llength $repo]} {
+        set ::qc::status "Não é um repositório git: $dir"
+        return
+    }
+    lassign $repo root prefix
+    set rel [expr {$whole ? "" : "$prefix[file tail $f]"}]
+
+    set top .gh[incr ::qc::tabSeq]
+    toplevel $top -background $C(ui)
+    wm withdraw $top
+    set what [expr {$rel eq "" ? [file tail $root] : $rel}]
+    wm title $top "Histórico — $what  —  qconsole"
+    wm geometry $top 1100x720+[expr {[winfo rootx .] + 60}]+[expr {[winfo rooty .] + 40}]
+    wm minsize $top 500 300
+    array set GH [list $top,root $root $top,path $rel $top,log "" $top,buf "" \
+        $top,rows {} $top,show "" $top,filter "" $top,fafter "" $top,last $rel \
+        $top,cur ""]
+
+    set b [ttk::frame $top.bar -padding {6 4}]
+    ttk::label $b.l -text [expr {$rel eq "" ? "Repositório $root" : "Arquivo $rel"}]
+    ttk::label $b.n -text "Lendo…"
+    ttk::entry $b.e -width 28 -textvariable ::qc::GH($top,filter)
+    ttk::label $b.fl -text "Filtrar:"
+    pack $b.l -side left
+    pack $b.e $b.fl $b.n -side right -padx {6 0}
+    pack $b -side top -fill x
+    bind $b.e <KeyRelease> [list qc::ghFilterSched $top]
+
+    ttk::panedwindow $top.pw -orient vertical
+    set lf [ttk::frame $top.lf]
+    set tv [ttk::treeview $lf.tv -columns {hash date author subject} -show headings \
+        -selectmode browse -yscrollcommand [list $lf.sy set]]
+    ttk::scrollbar $lf.sy -orient vertical -command [list $tv yview]
+    foreach {col lb w st} {hash Commit 80 0 date Data 130 0 author Autor 160 0 subject Mensagem 500 1} {
+        $tv heading $col -text $lb -anchor w
+        $tv column $col -width $w -stretch $st -anchor w
+    }
+    grid $tv $lf.sy -sticky nsew
+    grid columnconfigure $lf 0 -weight 1
+    grid rowconfigure $lf 0 -weight 1
+
+    ttk::panedwindow $top.bp -orient horizontal
+    set ff [ttk::frame $top.ff]
+    set fv [ttk::treeview $ff.tv -columns {st path} -show headings -selectmode browse \
+        -yscrollcommand [list $ff.sy set]]
+    ttk::scrollbar $ff.sy -orient vertical -command [list $fv yview]
+    $fv heading st -text "" -anchor w
+    $fv heading path -text "Arquivos do commit" -anchor w
+    $fv column st -width 34 -stretch 0 -anchor center
+    $fv column path -width 360 -stretch 1 -anchor w
+    set bb [ttk::frame $top.act -padding {6 4}]
+    ttk::button $bb.prev -text "Comparar com o anterior" -command [list qc::ghDiff $top prev]
+    ttk::button $bb.cur -text "Comparar com o atual" -command [list qc::ghDiff $top cur]
+    ttk::button $bb.open -text "Abrir esta versão" -command [list qc::ghDiff $top open]
+    ttk::button $bb.copy -text "Copiar hash" -command [list qc::ghCopy $top]
+    pack $bb.prev $bb.cur $bb.open $bb.copy -side left -padx {0 4}
+    grid $fv $ff.sy -sticky nsew
+    grid columnconfigure $ff 0 -weight 1
+    grid rowconfigure $ff 0 -weight 1
+
+    set df [ttk::frame $top.df]
+    set dt [text $df.t -background $C(edbg) -foreground $C(edfg) -font QcMono -wrap word \
+        -bd 0 -highlightthickness 0 -padx 8 -pady 6 -cursor arrow -insertwidth 0 \
+        -selectbackground $C(sel) -selectforeground {} -inactiveselectbackground $C(sel) \
+        -yscrollcommand [list $df.sy set] -state disabled]
+    ttk::scrollbar $df.sy -orient vertical -command [list $dt yview]
+    $dt tag configure muted -foreground $C(gutfg)
+    grid $dt $df.sy -sticky nsew
+    grid columnconfigure $df 0 -weight 1
+    grid rowconfigure $df 0 -weight 1
+
+    $top.bp add $ff -weight 1
+    $top.bp add $df -weight 1
+    $top.pw add $lf -weight 3
+    $top.pw add $top.bp -weight 2
+    pack $top.act -side bottom -fill x
+    pack $top.pw -side top -fill both -expand 1
+
+    bind $tv <<TreeviewSelect>> [list qc::ghSelect $top]
+    bind $tv <Double-1> [list qc::ghDiff $top prev]
+    bind $tv <Return> [list qc::ghDiff $top prev]
+    bind $fv <Double-1> [list qc::ghDiff $top prev]
+    bind $fv <Return> [list qc::ghDiff $top prev]
+    bind $top <Escape> [list destroy $top]
+    bind $top <Destroy> [list apply {{top w} {
+        if {$w ne $top} {return}
+        foreach k {log show} {
+            if {$::qc::GH($top,$k) ne ""} {catch {close $::qc::GH($top,$k)}}
+        }
+        after cancel $::qc::GH($top,fafter)
+        array unset ::qc::GH $top,*
+    }} $top %W]
+
+    set cmd [list $::qc::gitExe -C $root log --no-color "--date=format:%Y-%m-%d %H:%M" \
+        --format=%x1e%H%x1f%h%x1f%ad%x1f%an%x1f%s --max-count=5000]
+    if {$rel ne ""} {lappend cmd --follow -M --name-status -- $rel}
+    if {[catch {open |[list {*}$cmd 2>@1] r} ch]} {
+        $b.n configure -text "Erro: $ch"
+        return
+    }
+    fconfigure $ch -blocking 0
+    setEncoding $ch
+    set GH($top,log) $ch
+    chan event $ch readable [list qc::ghRead $top $ch]
+    wm deiconify $top
+    raise $top
+    focus $tv
+    return $top
+}
+
+proc qc::ghRead {top ch} {
+    variable GH
+    if {![info exists GH($top,log)]} {catch {close $ch}; return}
+    append GH($top,buf) [read $ch]
+    set eof [eof $ch]
+    set recs [split $GH($top,buf) \x1e]
+    if {$eof} {
+        set GH($top,buf) ""
+    } else {
+        # o último registro pode estar pela metade
+        set GH($top,buf) [lindex $recs end]
+        set recs [lrange $recs 0 end-1]
+    }
+    set tv $top.lf.tv
+    set first [expr {![llength $GH($top,rows)]}]
+    foreach rec $recs {
+        set ls [split [string trim $rec \n] \n]
+        set head [split [lindex $ls 0] \x1f]
+        if {[llength $head] < 5} {continue}
+        lassign $head H h date author subj
+        if {$GH($top,path) ne ""} {
+            set p $GH($top,last)
+            set old $p
+            foreach l [lrange $ls 1 end] {
+                set fs [split $l \t]
+                if {[llength $fs] < 2} {continue}
+                set p [lindex $fs end]
+                set old [expr {[llength $fs] > 2 ? [lindex $fs 1] : $p}]
+                break
+            }
+            # commits mais antigos: o arquivo ainda tinha o nome anterior
+            set GH($top,last) $old
+            set GH($top,p,$H) [list $p $old]
+        }
+        set row [list $H $h $date $author $subj]
+        lappend GH($top,rows) $row
+        if {[ghMatch $top $row]} {
+            $tv insert {} end -id $H -values [list $h $date $author $subj]
+        }
+    }
+    if {$first && [llength [$tv children {}]]} {
+        set i [lindex [$tv children {}] 0]
+        $tv selection set $i
+        $tv focus $i
+    }
+    set n [llength $GH($top,rows)]
+    $top.bar.n configure -text "$n commit[expr {$n == 1 ? "" : "s"}][expr {$eof ? "" : "…"}]"
+    if {$eof} {
+        catch {close $ch}
+        set GH($top,log) ""
+        if {!$n} {$top.bar.n configure -text "Nenhum commit"}
+    }
+}
+
+proc qc::ghMatch {top row} {
+    set pat $::qc::GH($top,filter)
+    if {$pat eq ""} {return 1}
+    lassign $row H h date author subj
+    return [expr {[string first [string tolower $pat] [string tolower "$H $author $subj"]] >= 0}]
+}
+
+proc qc::ghFilterSched {top} {
+    variable GH
+    after cancel $GH($top,fafter)
+    # tclint-disable-next-line command-args
+    set GH($top,fafter) [after 200 [list qc::ghFilter $top]]
+}
+
+proc qc::ghFilter {top} {
+    variable GH
+    if {![info exists GH($top,rows)]} {return}
+    set tv $top.lf.tv
+    set sel [$tv selection]
+    $tv delete [$tv children {}]
+    foreach row $GH($top,rows) {
+        if {[ghMatch $top $row]} {
+            lassign $row H h date author subj
+            $tv insert {} end -id $H -values [list $h $date $author $subj]
+        }
+    }
+    if {$sel ne "" && [$tv exists $sel]} {
+        $tv selection set $sel
+        $tv see $sel
+    }
+}
+
+proc qc::ghCommit {top} {
+    lindex [$top.lf.tv selection] 0
+}
+
+# Commit selecionado: mensagem e arquivos (git show em segundo plano).
+proc qc::ghSelect {top} {
+    variable GH
+    set H [ghCommit $top]
+    if {$H eq "" || $H eq $GH($top,cur)} {return}
+    set GH($top,cur) $H
+    if {$GH($top,show) ne ""} {catch {close $GH($top,show)}}
+    set cmd [list $::qc::gitExe -C $GH($top,root) show --no-color "--date=format:%Y-%m-%d %H:%M" \
+        "--format=%H%x1f%an <%ae>%x1f%ad%x1f%B%x1e" --name-status -M \
+        --diff-merges=first-parent $H]
+    if {[catch {open |[list {*}$cmd 2>@1] r} ch]} {return}
+    fconfigure $ch -blocking 0
+    setEncoding $ch
+    set GH($top,show) $ch
+    set GH($top,sbuf) ""
+    chan event $ch readable [list qc::ghShowRead $top $ch $H]
+}
+
+proc qc::ghShowRead {top ch H} {
+    variable GH
+    if {![info exists GH($top,show)] || $GH($top,show) ne $ch} {catch {close $ch}; return}
+    append GH($top,sbuf) [read $ch]
+    if {![eof $ch]} {return}
+    catch {close $ch}
+    set GH($top,show) ""
+    set out $GH($top,sbuf)
+    set i [string first \x1e $out]
+    if {$i < 0} {return}
+    lassign [split [string range $out 0 [expr {$i - 1}]] \x1f] full author date msg
+    set dt $top.df.t
+    $dt configure -state normal
+    $dt delete 1.0 end
+    $dt insert end "$full\n" muted "$author  ·  $date\n\n" muted [string trim $msg]
+    $dt configure -state disabled
+    set fv $top.ff.tv
+    $fv delete [$fv children {}]
+    array unset GH $top,f,*
+    set followed [expr {[info exists GH($top,p,$H)] ? [lindex $GH($top,p,$H) 0] : ""}]
+    set k 0
+    set pick ""
+    foreach l [split [string range $out [expr {$i + 1}] end] \n] {
+        set fs [split $l \t]
+        if {[llength $fs] < 2} {continue}
+        set st [string index [lindex $fs 0] 0]
+        set p [lindex $fs end]
+        set old [expr {[llength $fs] > 2 ? [lindex $fs 1] : $p}]
+        set shown [expr {$old ne $p ? "$old → $p" : $p}]
+        set id f[incr k]
+        $fv insert {} end -id $id -values [list $st $shown]
+        set GH($top,f,$id) [list $st $p $old]
+        if {$p eq $followed || ($pick eq "" && $k == 1)} {set pick $id}
+    }
+    if {$pick ne ""} {
+        $fv selection set $pick
+        $fv see $pick
+    }
+}
+
+# Arquivo escolhido: {situação caminho anterior} ("" se nenhum).
+proc qc::ghFile {top} {
+    variable GH
+    set id [lindex [$top.ff.tv selection] 0]
+    if {$id ne "" && [info exists GH($top,f,$id)]} {return $GH($top,f,$id)}
+    set H [ghCommit $top]
+    if {$H ne "" && [info exists GH($top,p,$H)]} {
+        lassign $GH($top,p,$H) p old
+        return [list M $p $old]
+    }
+    return ""
+}
+
+proc qc::ghCopy {top} {
+    set H [ghCommit $top]
+    if {$H eq ""} {return}
+    clipboard clear
+    clipboard append $H
+    set ::qc::status "Hash copiado: $H"
+}
+
+# mode: prev (commit × anterior), cur (commit × arquivo atual) ou open
+# (abre a versão do commit numa aba).
+proc qc::ghDiff {top mode} {
+    variable GH
+    set H [ghCommit $top]
+    set fi [ghFile $top]
+    if {$H eq "" || $fi eq ""} {return}
+    lassign $fi st p old
+    set root $GH($top,root)
+    set h [string range $H 0 6]
+    set tail [file tail $p]
+    lassign [gitShow $root $H $p] okR dataR
+    if {!$okR} {set dataR ""}
+    switch -- $mode {
+        prev {
+            set dataL ""
+            if {$st ne "A"} {
+                lassign [gitShow $root $H^ $old] okL dataL
+                if {!$okL} {set dataL ""}
+            }
+            set L [dfSpec "[file tail $old] @ $h^" $dataL path $p]
+            set R [dfSpec "$tail @ $h" $dataR path $p]
+            diffOpen $L $R "$tail: $h^ × $h"
+        }
+        cur {
+            # o arquivo acompanhado tem hoje o nome atual
+            set now [expr {$GH($top,path) ne "" ? $GH($top,path) : $p}]
+            set abs [file normalize [file join $root $now]]
+            set w [tabForFile $abs]
+            if {$w ne ""} {
+                set R [dfSpec "[file tail $abs] — atual" [$w get 1.0 end-1c] edit 1 tab $w path $abs]
+            } elseif {[file isfile $abs] && ![catch {readFile $abs} data]} {
+                set R [dfSpec "[file tail $abs] — atual" $data edit 1 file $abs path $abs]
+            } else {
+                set R [dfSpec "[file tail $abs] — não existe mais" "" path $abs]
+            }
+            diffOpen [dfSpec "$tail @ $h" $dataR path $p] $R "$tail: $h × atual"
+        }
+        open {
+            if {$st eq "D"} {
+                set ::qc::status "O arquivo foi removido neste commit"
+                return
+            }
+            set d [file join [tmpDir] versoes]
+            file mkdir $d
+            set tmp [file join $d "[file rootname $tail]@$h[file extension $tail]"]
+            writeFile $tmp $dataR
+            openFile $tmp
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+
 proc qc::addRecent {path} {
     variable cfg
     set l [lsearch -all -inline -not -exact $cfg(recent) $path]
@@ -7410,8 +8755,12 @@ proc qc::quit {} {
     }
     set cfg(tabcur) $TB($::qc::ed,file)
     set cfg(floats) {}
+    set cfg(split) {}
     foreach w $::qc::tabs {
-        if {[winfo parent $w] ne ".pw.ed" && $TB($w,file) ne ""} {
+        if {[winfo parent $w] eq ".pw.ed" || $TB($w,file) eq ""} {continue}
+        if {[isSplit [winfo parent $w]]} {
+            set cfg(split) [list $TB($w,file) [.pw.spl cget -orient]]
+        } else {
             lappend cfg(floats) [list $TB($w,file) [wm geometry [winfo toplevel $w]]]
         }
     }
@@ -8592,6 +9941,7 @@ proc qc::showShortcuts {} {
                 "Ctrl+Tab / Ctrl+PgDn"   "Próxima aba"
                 "Ctrl+Shift+Tab / PgUp"  "Aba anterior"
                 "Ctrl+Shift+T"           "Desacoplar / acoplar aba"
+                "Ctrl+\\ / Ctrl+|"       "Dividir o editor: ao lado / abaixo"
                 "Ctrl+Q"                 "Sair"
             }}
         }
@@ -8625,6 +9975,12 @@ proc qc::showShortcuts {} {
             }}
             {"Visualização" {
                 "Ctrl+ + / - / 0"        "Tamanho da fonte"
+            }}
+            {"Git" {
+                "Ctrl+Alt+D"             "Comparar com o HEAD"
+                "Ctrl+Alt+H"             "Histórico do arquivo"
+                "F7 / Shift+F7"          "Próxima / anterior diferença (comparação)"
+                "Ctrl+S (comparação)"    "Aplicar as alterações"
             }}
         }
     }
@@ -9837,7 +11193,7 @@ proc qc::mdHosts {} {
 # Painel de pré-visualização da janela do editor host.
 proc qc::mdPv {host} {
     if {$host eq ".pw.ed"} {return [expr {$::qc::cfg(mdsep) ? ".mdw.p" : ".md"}]}
-    return [winfo toplevel $host].md
+    return [winfo parent $host].md
 }
 
 proc qc::mdShown {host} {
@@ -9846,7 +11202,7 @@ proc qc::mdShown {host} {
         return [expr {[winfo exists .mdw] && [wm state .mdw] ne "withdrawn"}]
     }
     if {$host eq ".pw.ed"} {return [expr {$f in [.hp panes]}]}
-    return [expr {[winfo exists $f] && $f in [[winfo toplevel $host].pw panes]}]
+    return [expr {[winfo exists $f] && $f in [[winfo parent $host].pw panes]}]
 }
 
 proc qc::edLang {e} {
@@ -9856,6 +11212,8 @@ proc qc::edLang {e} {
 
 # A janela host deve mostrar a pré-visualização (a aba dela é Markdown)?
 proc qc::mdWant {host} {
+    # o painel da divisão do editor não tem pré-visualização própria
+    if {[isSplit $host]} {return 0}
     set e [hostEd $host]
     expr {$::qc::cfg(mdpreview) && $e ne "" && [winfo exists $e] && [edLang $e] eq "markdown"}
 }
@@ -9879,7 +11237,7 @@ proc qc::mdSash {host} {
     if {$host eq ".pw.ed"} {
         set pw .hp
     } else {
-        set pw [winfo toplevel $host].pw
+        set pw [winfo parent $host].pw
     }
     set k [expr {[llength [$pw panes]] - 2}]
     if {$k < 0} {return}
@@ -9901,7 +11259,7 @@ proc qc::mdPane {host want} {
     if {$host eq ".pw.ed"} {
         set pw .hp
     } else {
-        set pw [winfo toplevel $host].pw
+        set pw [winfo parent $host].pw
     }
     if {$want && !$shown} {
         $pw add $f -weight 1
@@ -12320,6 +13678,12 @@ proc qc::main {argv} {
             lassign $fl f geom
             set w [tabForFile $f]
             if {$w ne ""} {catch {undock $w $geom}}
+        }
+        # aba que estava na divisão do editor
+        if {[llength $cfg(split)] == 2} {
+            lassign $cfg(split) f o
+            set w [tabForFile $f]
+            if {$w ne "" && [winfo parent $w] eq ".pw.ed"} {catch {splitTab $o $w}}
         }
         set w [tabForFile $cur]
         if {$w ne ""} {activateTab $w}

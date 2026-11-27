@@ -32,6 +32,26 @@ pode ser interrompida a qualquer momento.
   próprios); ● marca alterações não salvas, o botão do meio fecha, o botão
   direito tem Fechar / Fechar as outras / Copiar caminho. As abas são
   reabertas na próxima vez
+- Editor dividido: Arquivo > Dividir à direita (Ctrl+\\) ou Dividir abaixo
+  (Ctrl+|), ou Abrir à direita/abaixo no menu da aba, leva a aba para um
+  segundo painel ao lado ou abaixo dos outros. O botão ⇅/⇆ do painel troca a
+  orientação e ✕ (ou Ctrl+Shift+T) devolve a aba à barra. A divisão é
+  reaberta na próxima vez
+- Git: uma barra na margem marca as linhas novas, alteradas e removidas em
+  relação ao HEAD; com o mouse sobre ela aparece o código antigo, com
+  Reverter, Copiar e Comparar. No menu Git:
+  - Comparar com o HEAD (Ctrl+Alt+D) e Comparar com arquivo… abrem a
+    comparação lado a lado (ou um sobre o outro), com as diferenças coloridas,
+    o trecho alterado dentro da linha destacado e uma faixa ligando os
+    trechos correspondentes. F7/Shift+F7 andam entre as diferenças; » e « na
+    margem levam um trecho para o outro lado; "Tudo da esquerda/direita"
+    aceita um lado inteiro; o lado editável também pode ser alterado à mão.
+    Aplicar (Ctrl+S) leva o resultado para a aba (que ainda precisa ser salva)
+    ou para o arquivo
+  - Histórico do arquivo (Ctrl+Alt+H, seguindo renomeações) e Histórico do
+    repositório: lista de commits com filtro; para o commit escolhido, a
+    mensagem e os arquivos alterados, com Comparar com o anterior, Comparar
+    com o atual e Abrir esta versão
 - Ir para definição (F12 ou Ctrl+clique, Alt+← volta): com Ctrl
   pressionado, os nomes que têm definição ficam sublinhados. Procura nas abas abertas e nos
   arquivos da pasta aberta; com mais de uma definição, mostra um menu para
@@ -255,6 +275,11 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Ctrl+F4 | Fechar aba |
 | Ctrl+Tab / Ctrl+PgDn | Próxima aba |
 | Ctrl+Shift+Tab / Ctrl+PgUp | Aba anterior |
+| Ctrl+Shift+T | Desacoplar / acoplar aba (também junta a divisão) |
+| Ctrl+\\ / Ctrl+\| | Dividir o editor: ao lado / abaixo |
+| Ctrl+Alt+D | Comparar com o HEAD |
+| Ctrl+Alt+H | Histórico do arquivo |
+| F7 / Shift+F7 | Próxima / anterior diferença (na comparação) |
 | Ctrl+Q | Sair |
 | Ctrl+Z / Ctrl+Y | Desfazer / Refazer |
 | Ctrl+F / Ctrl+H | Localizar / Substituir |
