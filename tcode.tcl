@@ -115,7 +115,7 @@ namespace eval qc {
         fontsize 11 wrap 0 autoclear 1 recent {} geometry 1100x800
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
         terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
-        pretty 1 mdpreview 1 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1
+        pretty 1 mdpreview 1 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
         rulers {80 120} rulerson 1 indentguides 1
     }
     variable T ;# terminal embutido: T(chan), T(pid), T(shown)
@@ -135,6 +135,8 @@ namespace eval qc {
         result   #8fbf6a   thumbact #64666d   ruler    #3a3b40
         indguide #34353a   indguideact #6b6d74   occ #2f3e58
         unused   #6c6c6c
+        gitadd   #5f8f4a   gitmod   #4a7ab0   gitdel   #8c8c8c
+        gitold   #3a2c2c
     }
     # Tags de destaque de sintaxe: cor e estilo (B negrito, I itálico)
     variable S {
@@ -693,6 +695,8 @@ proc qc::buildMenus {} {
         -command qc::tipHide
     $m add checkbutton -label "Apagar definições não usadas" -variable ::qc::cfg(unused) \
         -command {qc::unusedSched 0}
+    $m add checkbutton -label "Marcar alterações do git" -variable ::qc::cfg(gitmarks) \
+        -command qc::gitToggle
     $m add checkbutton -label "Símbolos no lugar de palavras (define, lambda → λ)" \
         -variable ::qc::cfg(pretty) -command qc::highlight
     $m add checkbutton -label "Painel de arquivos" -accelerator Ctrl+B \
@@ -968,7 +972,8 @@ proc qc::bindGutter {g} {
     catch {bind $g <Button-5> {[qc::hostEd [winfo parent %W]] yview scroll 3 units}}
     bind $g <1> {qc::activateTab [qc::hostEd [winfo parent %W]]; qc::gutterClick %x %y}
     bind $g <Enter> {qc::gutHover %W 1}
-    bind $g <Leave> {qc::gutHover %W 0}
+    bind $g <Leave> {qc::gutHover %W 0; qc::gitPopSched}
+    bind $g <Motion> {qc::gitMotion %W %x %y}
 }
 
 # Proxy do widget de texto: detecta qualquer alteração do conteúdo e do
@@ -2604,6 +2609,8 @@ proc qc::drawGutter {{ed ""}} {
     set i [$ed index "@0,0 linestart"]
     if {[$ed dlineinfo $i] eq ""} {set i [$ed index "$i +1 line"]}
     set hasFolds [llength [foldTags $ed]]
+    lassign [gitMarks $ed] gl gd
+    set first 1
     while {[$ed compare $i < end]} {
         # linhas de um bloco recolhido: pula para depois dele
         set e [expr {$hasFolds ? [foldEndAt $ed $i] : ""}]
@@ -2616,6 +2623,10 @@ proc qc::drawGutter {{ed ""}} {
         set n [lindex [split $i .] 0]
         $gut create text [expr {$w - 22}] [lindex $d 1] -anchor ne -text $n \
             -font QcMono -fill [expr {$n == $cur ? $C(gutcur) : $C(gutfg)}]
+        if {[dict size $gl] || [dict size $gd]} {
+            gitDrawLine $gut $w $n [lindex $d 1] [lindex $d 3] $gl $gd $first
+        }
+        set first 0
         set my [expr {[lindex $d 1] + [lindex $d 3] / 2}]
         if {[dict exists $folded $n]} {
             $gut create polygon [expr {$mx - $k / 2}] [expr {$my - $k}] \
@@ -2992,6 +3003,10 @@ proc qc::gutterClick {x y} {
     set i [$ed index "@0,$y linestart"]
     # coluna dos marcadores: recolhe/expande o bloco
     set g [winfo parent $ed].gut
+    if {[set h [gitHunkAt $g $x $y]] ne ""} {
+        gitPopShow $ed $h
+        return
+    }
     if {$x >= [winfo width $g] - 20} {
         set n [lindex [split $i .] 0]
         if {[dict exists [foldedHeads] $n] || ([info exists ::qc::TB($ed,folds)]
@@ -3219,6 +3234,7 @@ proc qc::onChange {} {
     mdSched
     schedGutter
     unusedSched
+    gitSched $::qc::ed
     onCursor
 }
 
@@ -5910,12 +5926,14 @@ proc qc::onVersion {f key rn} {
     unset ::qc::verBuf($f)
     set re [expr {[dict exists $rn versionRe] ? [dict get $rn versionRe] : {([0-9]+\.[0-9][0-9.]*)}}]
     set V($key) [expr {[regexp -- $re $out -> v] ? $v : ""}]
-    showVersion
+    # a resposta pode chegar depois de trocar para uma aba de outra linguagem
+    if {[string match "$::qc::lang,*" $key]} {showVersion}
 }
 
 proc qc::showVersion {} {
     variable V
     set rn [currentRunner]
+    if {$rn eq ""} {detectVersion; return}
     set key $::qc::lang,[dict get $rn name]
     set v [expr {[info exists V($key)] ? $V($key) : ""}]
     set ::qc::interp [string trim "[runnerLabel $rn] $v"]
@@ -6133,6 +6151,7 @@ proc qc::activateTab {w} {
         return
     }
     tipHide
+    gitPopHide
     if {$ed ne "" && [winfo exists $ed]} {
         multiClear
         acHide
@@ -6158,6 +6177,7 @@ proc qc::activateTab {w} {
     }
     acSched $w
     unusedSched 100
+    gitRefresh $w
     $host.sy set {*}[$w yview]
     $host.sx set {*}[$w xview]
     if {[winfo ismapped [fb]]} {markAll}
@@ -6719,6 +6739,7 @@ proc qc::openFile {{path ""}} {
     if {$id ne "" && $id ne $::qc::lang} {setLang $id}
     setContent $data
     set ::qc::TB($::qc::ed,sig) [fileSig $file]
+    gitRefresh $::qc::ed
     addRecent $file
     treeReveal
     set ::qc::status "Aberto: $file"
@@ -6787,6 +6808,7 @@ proc qc::saveTo {path {w ""}} {
     }
     set TB($w,file) $path
     set TB($w,sig) [fileSig $path]
+    gitRefresh $w
     set cfg(lastdir) [file dirname $path]
     $w edit modified 0
     addRecent $path
@@ -6873,6 +6895,10 @@ proc qc::watchFiles {} {
         foreach w $::qc::tabs {
             if {[winfo exists $w]} {watchCheck $w}
         }
+        # commit, checkout… feitos fora do editor (ex.: no terminal)
+        if {$::qc::ed ne "" && [winfo exists $::qc::ed]} {
+            gitRefresh $::qc::ed
+        }
     } finally {
         set watchBusy 0
     }
@@ -6940,6 +6966,399 @@ proc qc::diskSaveOk {w path} {
         -message "\"[file tail $path]\" foi alterado fora do editor. Sobrescrever?" \
         -detail "$path\n\nSalvar agora substitui a versão do disco pela do editor."]
     return [expr {$r eq "yes"}]
+}
+
+# --- alterações em relação ao git (HEAD) -----------------------------------
+# Barra no gutter (verde: linhas novas, azul: alteradas, triângulo: linhas
+# removidas) comparando o texto do editor, com o que ainda não foi salvo,
+# com a versão do arquivo no HEAD. Passar o mouse na barra mostra o código
+# antigo, com Reverter e Copiar.
+#   TB(<ed>,gitdir)   {arquivo gitDir} ("" fora de um repositório)
+#   TB(<ed>,gitsig)   assinatura do HEAD quando a versão foi lida
+#   TB(<ed>,githeadf) arquivo temporário com a versão do HEAD ("" se não há)
+#   TB(<ed>,githunks) {linhaAntiga nAntigas linhaNova nNovas linhasAntigas}
+#   TB(<ed>,gitl)     dict linha -> índice do trecho (novas/alteradas)
+#   TB(<ed>,gitd)     dict linha -> índice do trecho removido logo abaixo dela
+# O diff é do próprio git (diff --no-index entre dois temporários), rodado
+# em segundo plano um pouco depois da última edição.
+
+namespace eval qc {
+    variable gitExe [auto_execok git]
+    variable gitPop ;# gitPop(ed|hunk|after|show)
+    array set gitPop {ed "" hunk "" after "" show ""}
+}
+
+proc qc::gitOn {} {
+    expr {$::qc::cfg(gitmarks) && $::qc::gitExe ne ""}
+}
+
+proc qc::gitToggle {} {
+    variable TB
+    foreach w $::qc::tabs {
+        unset -nocomplain TB($w,gitsig)
+        if {[gitOn]} {gitRefresh $w} else {gitClear $w}
+    }
+}
+
+proc qc::gitTmp {w kind} {
+    return [file join [tmpDir] git[regsub -all {\W} $w _].$kind]
+}
+
+proc qc::gitClear {w} {
+    variable TB
+    set had [expr {[info exists TB($w,gitl)] && ([dict size $TB($w,gitl)] || [dict size $TB($w,gitd)])}]
+    set TB($w,githunks) {}
+    set TB($w,gitl) {}
+    set TB($w,gitd) {}
+    set TB($w,githeadf) ""
+    if {$had} {gitRedraw $w}
+}
+
+proc qc::gitRedraw {w} {
+    if {$w eq $::qc::ed} {schedGutter} elseif {[winfo exists $w]} {otherGutter $w}
+}
+
+proc qc::gitHeadSig {gd} {
+    set s {}
+    foreach f [list HEAD logs/HEAD packed-refs] {
+        lappend s [expr {[catch {file stat [file join $gd $f] st}] ? "" : "$st(mtime) $st(size)"}]
+    }
+    return $s
+}
+
+# Relê a versão do HEAD se o arquivo ou o HEAD mudaram; nesse caso refaz o
+# diff.
+proc qc::gitRefresh {w} {
+    variable TB
+    if {![winfo exists $w] || ![info exists TB($w,file)]} {return}
+    if {![gitOn]} {return}
+    set f $TB($w,file)
+    if {$f eq "" || ![file exists $f]} {
+        unset -nocomplain TB($w,gitsig)
+        gitClear $w
+        return
+    }
+    set dir [file dirname $f]
+    if {![info exists TB($w,gitdir)] || [lindex $TB($w,gitdir) 0] ne $f} {
+        if {[catch {exec $::qc::gitExe -C $dir rev-parse --absolute-git-dir 2>@1} gd]} {
+            set gd ""
+        }
+        set TB($w,gitdir) [list $f $gd]
+    }
+    set gd [lindex $TB($w,gitdir) 1]
+    set sig [list $f [expr {$gd eq "" ? "" : [gitHeadSig $gd]}]]
+    if {[info exists TB($w,gitsig)] && $TB($w,gitsig) eq $sig} {return}
+    set TB($w,gitsig) $sig
+    if {$gd eq ""} {gitClear $w; return}
+    set hf [gitTmp $w head]
+    # fora do HEAD (arquivo novo, não versionado): sem marcas
+    if {[catch {
+        exec $::qc::gitExe -C $dir show HEAD:./[file tail $f] > $hf 2>@1
+    }]} {
+        gitClear $w
+        return
+    }
+    set fh [open $hf a+]
+    fconfigure $fh -translation binary
+    if {[file size $hf] > 0} {
+        seek $fh -1 end
+        if {[read $fh 1] ne "\n"} {puts -nonewline $fh \n}
+    }
+    close $fh
+    set TB($w,githeadf) $hf
+    gitSched $w 0
+}
+
+proc qc::gitSched {w {ms 400}} {
+    variable TB
+    if {![gitOn] || ![info exists TB($w,githeadf)] || $TB($w,githeadf) eq ""} {return}
+    if {[info exists TB($w,gitafter)]} {after cancel $TB($w,gitafter)}
+    # tclint-disable-next-line command-args
+    set TB($w,gitafter) [after $ms [list qc::gitDiff $w]]
+}
+
+proc qc::gitDiff {w} {
+    variable TB
+    unset -nocomplain TB($w,gitafter)
+    if {![winfo exists $w] || $TB($w,githeadf) eq ""} {return}
+    # um diff por vez; o que chegar no meio roda depois
+    if {[info exists TB($w,gitbusy)]} {set TB($w,gitbusy) 1; return}
+    set bf [gitTmp $w buf]
+    set data [$w get 1.0 end-1c]
+    if {[string index $data end] ne "\n"} {append data \n}
+    writeFile $bf $data
+    if {[catch {
+        open |[list $::qc::gitExe diff --no-index --no-color --no-ext-diff -U0 \
+            $TB($w,githeadf) $bf 2>@1] r
+    } ch]} {return}
+    fconfigure $ch -blocking 0
+    setEncoding $ch
+    set TB($w,gitbusy) 0
+    set TB($w,gitout) ""
+    chan event $ch readable [list qc::gitDiffRead $w $ch]
+}
+
+proc qc::gitDiffRead {w ch} {
+    variable TB
+    append TB($w,gitout) [read $ch]
+    if {![eof $ch]} {return}
+    catch {close $ch} ;# o git sai com 1 quando há diferenças
+    if {![info exists TB($w,gitbusy)]} {return} ;# aba fechada
+    set again $TB($w,gitbusy)
+    unset TB($w,gitbusy)
+    set out $TB($w,gitout)
+    unset TB($w,gitout)
+    if {![winfo exists $w]} {return}
+    gitParse $w $out
+    if {$again} {gitSched $w 0}
+}
+
+proc qc::gitParse {w out} {
+    variable TB
+    set hunks {}
+    set cur -1
+    foreach ln [split $out \n] {
+        if {[regexp {^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@} $ln -> a b c d]} {
+            if {$b eq ""} {set b 1}
+            if {$d eq ""} {set d 1}
+            lappend hunks [list $a $b $c $d {}]
+            incr cur
+        } elseif {$cur >= 0 && [string index $ln 0] eq "-"} {
+            set h [lindex $hunks $cur]
+            lset h 4 [list {*}[lindex $h 4] [string range $ln 1 end]]
+            lset hunks $cur $h
+        }
+    }
+    set gl {}
+    set gd {}
+    set k 0
+    foreach h $hunks {
+        lassign $h a b c d
+        if {$d == 0} {
+            dict set gd $c $k
+        } else {
+            for {set n $c} {$n < $c + $d} {incr n} {dict set gl $n $k}
+        }
+        incr k
+    }
+    set changed [expr {![info exists TB($w,githunks)] || $TB($w,githunks) ne $hunks}]
+    set TB($w,githunks) $hunks
+    set TB($w,gitl) $gl
+    set TB($w,gitd) $gd
+    if {$changed} {
+        gitRedraw $w
+        variable gitPop
+        if {$gitPop(ed) eq $w} {gitPopHide}
+    }
+}
+
+proc qc::gitMarks {ed} {
+    variable TB
+    if {![gitOn] || ![info exists TB($ed,gitl)]} {return {{} {}}}
+    return [list $TB($ed,gitl) $TB($ed,gitd)]
+}
+
+proc qc::gitKind {h} {
+    lassign $h a b c d
+    expr {$d == 0 ? "del" : ($b == 0 ? "add" : "mod")}
+}
+
+# Marca de uma linha no gutter (y = topo, lh = altura da linha).
+proc qc::gitDrawLine {gut w n y lh gl gd first} {
+    variable C
+    set ed [hostEd [winfo parent $gut]]
+    if {[dict exists $gl $n]} {
+        set h [lindex $::qc::TB($ed,githunks) [dict get $gl $n]]
+        set col [expr {[gitKind $h] eq "add" ? $C(gitadd) : $C(gitmod)}]
+        $gut create rectangle [expr {$w - 5}] $y [expr {$w - 1}] [expr {$y + $lh}] \
+            -fill $col -outline ""
+    }
+    set k [expr {max(3, $lh / 4)}]
+    if {[dict exists $gd $n]} {
+        set yb [expr {$y + $lh}]
+        $gut create polygon [expr {$w - 7}] [expr {$yb - $k}] [expr {$w - 1}] $yb \
+            [expr {$w - 7}] [expr {$yb + $k}] -fill $C(gitdel) -outline ""
+    }
+    # linhas removidas antes da primeira linha do arquivo
+    if {$first && $n == 1 && [dict exists $gd 0]} {
+        $gut create polygon [expr {$w - 7}] $y [expr {$w - 1}] $y \
+            [expr {$w - 7}] [expr {$y + $k}] -fill $C(gitdel) -outline ""
+    }
+}
+
+# Trecho sob o ponto (x, y) do gutter g ("" se nenhum): só na faixa da barra.
+proc qc::gitHunkAt {g x y} {
+    variable TB
+    if {$x < [winfo width $g] - 9} {return ""}
+    set ed [hostEd [winfo parent $g]]
+    if {$ed eq "" || ![info exists TB($ed,gitl)]} {return ""}
+    lassign [gitMarks $ed] gl gd
+    if {![dict size $gl] && ![dict size $gd]} {return ""}
+    set i [$ed index "@0,$y linestart"]
+    set n [lindex [split $i .] 0]
+    set dl [$ed dlineinfo $i]
+    if {$dl eq ""} {return ""}
+    set y0 [lindex $dl 1]
+    set y1 [expr {$y0 + [lindex $dl 3]}]
+    if {[dict exists $gd $n] && $y >= $y1 - 5} {return [dict get $gd $n]}
+    if {[dict exists $gd [expr {$n - 1}]] && $y <= $y0 + 4} {return [dict get $gd [expr {$n - 1}]]}
+    if {$n == 1 && [dict exists $gd 0] && $y <= $y0 + 5} {return [dict get $gd 0]}
+    if {[dict exists $gl $n]} {return [dict get $gl $n]}
+    return ""
+}
+
+proc qc::gitMotion {g x y} {
+    variable gitPop
+    set ed [hostEd [winfo parent $g]]
+    set h [gitHunkAt $g $x $y]
+    after cancel $gitPop(show)
+    if {$h eq ""} {
+        gitPopSched
+        return
+    }
+    after cancel $gitPop(after)
+    if {$gitPop(ed) eq $ed && $gitPop(hunk) eq $h && [winfo exists .gitpop]} {return}
+    # tclint-disable-next-line command-args
+    set gitPop(show) [after 350 [list qc::gitPopShow $ed $h]]
+}
+
+proc qc::gitPopSched {} {
+    variable gitPop
+    after cancel $gitPop(show)
+    after cancel $gitPop(after)
+    set gitPop(after) [after 400 qc::gitPopHide]
+}
+
+proc qc::gitPopHide {} {
+    variable gitPop
+    after cancel $gitPop(after)
+    after cancel $gitPop(show)
+    set gitPop(ed) ""
+    set gitPop(hunk) ""
+    destroy .gitpop
+}
+
+proc qc::gitPopShow {ed k} {
+    variable gitPop
+    variable C
+    variable TB
+    gitPopHide
+    if {![winfo exists $ed] || ![info exists TB($ed,githunks)]} {return}
+    set h [lindex $TB($ed,githunks) $k]
+    if {$h eq ""} {return}
+    lassign $h a b c d old
+    set kind [gitKind $h]
+    set gitPop(ed) $ed
+    set gitPop(hunk) $k
+    set t .gitpop
+    toplevel $t -background #555555
+    wm withdraw $t
+    wm overrideredirect $t 1
+    catch {wm attributes $t -type tooltip}
+    set f [frame $t.f -background $C(ui)]
+    pack $f -padx 1 -pady 1 -fill both -expand 1
+    set hd [frame $f.h -background $C(ui)]
+    pack $hd -fill x -padx 6 -pady {4 2}
+    set what [dict get {
+        add "Linhas adicionadas" mod "Versão no HEAD" del "Linhas removidas (HEAD)"
+    } $kind]
+    if {$b > 0} {
+        append what "  ·  [expr {$b == 1 ? "linha $a" : "linhas $a–[expr {$a + $b - 1}]"}]"
+    }
+    label $hd.l -text $what -background $C(ui) -foreground #9a9a9a -font TkDefaultFont
+    pack $hd.l -side left
+    foreach {n lb cmd} [list rev Reverter [list qc::gitRevert $ed $k] \
+            cp Copiar [list qc::gitCopy $ed $k]] {
+        if {$n eq "cp" && $b == 0} {continue}
+        label $hd.$n -text $lb -background $C(ui) -foreground $C(mdlink) \
+            -font TkDefaultFont -cursor hand2 -padx 6
+        bind $hd.$n <1> $cmd
+        pack $hd.$n -side right
+    }
+    if {$b > 0} {
+        set wmax 20
+        foreach l $old {set wmax [expr {max($wmax, min(120, [string length $l]))}]}
+        set tx [text $f.t -background $C(gitold) -foreground $C(edfg) -font QcMono -bd 0 \
+            -highlightthickness 0 -padx 8 -pady 4 -wrap none -cursor arrow \
+            -width $wmax -height [expr {min([llength $old], 25)}] \
+            -tabs [expr {[lget indent] * [font measure QcMono 0]}]]
+        $tx insert end [join $old \n]
+        $tx configure -state disabled
+        pack $tx -fill both -expand 1
+    }
+    bind $t <Enter> {after cancel $::qc::gitPop(after)}
+    bind $t <Leave> {
+        if {[winfo containing %X %Y] eq "" || ![string match .gitpop* [winfo containing %X %Y]]} {
+            qc::gitPopSched
+        }
+    }
+    # abaixo do último lado novo do trecho; acima, se não couber
+    set last [expr {$d == 0 ? max($c, 1) : $c + $d - 1}]
+    set bb [$ed bbox $last.0]
+    if {$bb eq ""} {set bb [list 0 0 0 [font metrics QcMono -linespace]]}
+    set rx [winfo rootx $ed]
+    set ry [expr {[winfo rooty $ed] + [lindex $bb 1] + [lindex $bb 3] + 2}]
+    update idletasks
+    set th [winfo reqheight $t]
+    set tw [winfo reqwidth $t]
+    if {$ry + $th > [winfo screenheight $t]} {
+        set top [expr {$d == 0 ? $last : $c}]
+        set bt [$ed bbox $top.0]
+        set yt [expr {$bt eq "" ? 0 : [lindex $bt 1]}]
+        set ry [expr {[winfo rooty $ed] + $yt - $th - 2}]
+    }
+    if {$rx + $tw > [winfo screenwidth $t]} {set rx [expr {max(0, [winfo screenwidth $t] - $tw)}]}
+    wm geometry $t +$rx+$ry
+    wm deiconify $t
+    raise $t
+}
+
+proc qc::gitCopy {ed k} {
+    set h [lindex $::qc::TB($ed,githunks) $k]
+    clipboard clear
+    clipboard append [join [lindex $h 4] \n]
+    gitPopHide
+    set ::qc::status "Código do HEAD copiado"
+}
+
+# Volta o trecho k à versão do HEAD (desfazível com Ctrl+Z).
+proc qc::gitRevert {ed k} {
+    variable TB
+    set h [lindex $TB($ed,githunks) $k]
+    gitPopHide
+    if {$h eq ""} {return}
+    lassign $h a b c d old
+    activateTab $ed
+    set txt [join $old \n]
+    set nl [lindex [split [$ed index end-1c] .] 0]
+    atomic {
+        if {$d == 0} {
+            # linhas removidas: volta depois da linha c
+            if {$c == 0} {
+                $ed insert 1.0 $txt\n
+            } elseif {$c >= $nl} {
+                $ed insert end-1c \n$txt
+            } else {
+                $ed insert [expr {$c + 1}].0 $txt\n
+            }
+        } elseif {$c + $d - 1 >= $nl} {
+            # trecho vai até o fim do arquivo (sem \n depois)
+            if {$c > 1} {
+                $ed delete "[expr {$c - 1}].0 lineend" end-1c
+                if {$b > 0} {$ed insert end-1c \n$txt}
+            } else {
+                $ed delete 1.0 end-1c
+                $ed insert 1.0 $txt
+            }
+        } else {
+            $ed delete $c.0 [expr {$c + $d}].0
+            if {$b > 0} {$ed insert $c.0 $txt\n}
+        }
+    }
+    $ed mark set insert [expr {max($c, 1)}].0
+    $ed see insert
+    gitSched $ed 0
+    set ::qc::status "Trecho revertido para o HEAD"
 }
 
 proc qc::addRecent {path} {
@@ -9319,7 +9738,11 @@ proc qc::buildPreview {f host} {
     # só leitura, mas com seleção e cópia
     bindtags $w [list $w QcKeys QcMdView Text [winfo toplevel $w] all]
     bind QcMdView <KeyPress> {
-        if {%K ni {Up Down Left Right Prior Next Home End}} break
+        if {"%K" ni {Up Down Left Right Prior Next Home End}} break
+    }
+    # copiar passa (o <KeyPress> acima barraria o Ctrl+C da classe Text)
+    foreach ev {<Control-c> <Control-C> <Control-Insert>} {
+        bind QcMdView $ev {tk_textCopy %W; break}
     }
     foreach ev {<<Cut>> <<Paste>> <<Clear>> <<Undo>> <<Redo>> <BackSpace> <Delete> <Return>} {
         bind QcMdView $ev break
