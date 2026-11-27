@@ -115,7 +115,7 @@ namespace eval qc {
         fontsize 11 wrap 0 autoclear 1 recent {} geometry 1100x800
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
         terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
-        pretty 1 mdpreview 1 mdw 0 recentdirs {} floats {} saverun 0 unused 1
+        pretty 1 mdpreview 1 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1
         rulers {80 120} rulerson 1 indentguides 1
     }
     variable T ;# terminal embutido: T(chan), T(pid), T(shown)
@@ -303,6 +303,9 @@ proc qc::saveCfg {} {
     catch {
         if {".side" in [.hp panes]} {set cfg(sidew) [.hp sashpos 0]}
         if {".md" in [.hp panes]} {set cfg(mdw) [winfo width .md]}
+        if {[winfo exists .mdw] && [wm state .mdw] ne "withdrawn"} {
+            set cfg(mdgeom) [wm geometry .mdw]
+        }
     }
     set out ""
     foreach k [lsort [array names cfg]] {append out [list $k $cfg($k)] \n}
@@ -696,6 +699,8 @@ proc qc::buildMenus {} {
         -variable ::qc::cfg(sidebar) -command qc::applySide
     $m add checkbutton -label "Pré-visualização do Markdown" -accelerator Ctrl+Shift+M \
         -variable ::qc::cfg(mdpreview) -command qc::mdApply
+    $m add checkbutton -label "Pré-visualização em janela própria" \
+        -variable ::qc::cfg(mdsep) -command {qc::mdSepSet $::qc::cfg(mdsep)}
     $m add separator
     $m add checkbutton -label "Terminal" -accelerator Ctrl+' \
         -variable ::qc::cfg(terminal) -command qc::applyTerminal
@@ -9286,7 +9291,15 @@ proc qc::buildPreview {f host} {
         -command [list qc::mdAct $host qc::mdBrowser]
     ttk::button $f.head.e -text "Exportar HTML…" -style Head.TButton -takefocus 0 \
         -command [list qc::mdAct $host qc::mdExport]
-    pack $f.head.x $f.head.b $f.head.e -side right
+    pack $f.head.x -side right
+    # só a da janela principal pode ir para uma janela própria (e voltar)
+    if {$host eq ".pw.ed"} {
+        set sep [expr {$f eq ".mdw.p"}]
+        ttk::button $f.head.s -text [expr {$sep ? "⇲ Acoplar" : "⇱ Janela"}] \
+            -style Head.TButton -takefocus 0 -command [list qc::mdSepSet [expr {!$sep}]]
+        pack $f.head.s -side right
+    }
+    pack $f.head.b $f.head.e -side right
     pack $f.head.l -side left -fill x -expand 1
     set w [text $f.t -background $C(edbg) -foreground $C(mdfg) -wrap word \
         -font [mdFont body] -bd 0 -highlightthickness 0 -padx 18 -pady 12 \
@@ -9400,12 +9413,15 @@ proc qc::mdHosts {} {
 
 # Painel de pré-visualização da janela do editor host.
 proc qc::mdPv {host} {
-    if {$host eq ".pw.ed"} {return .md}
+    if {$host eq ".pw.ed"} {return [expr {$::qc::cfg(mdsep) ? ".mdw.p" : ".md"}]}
     return [winfo toplevel $host].md
 }
 
 proc qc::mdShown {host} {
     set f [mdPv $host]
+    if {$f eq ".mdw.p"} {
+        return [expr {[winfo exists .mdw] && [wm state .mdw] ne "withdrawn"}]
+    }
     if {$host eq ".pw.ed"} {return [expr {$f in [.hp panes]}]}
     return [expr {[winfo exists $f] && $f in [[winfo toplevel $host].pw panes]}]
 }
@@ -9458,6 +9474,7 @@ proc qc::mdPane {host want} {
     variable cfg
     set f [mdPv $host]
     set shown [mdShown $host]
+    if {$f eq ".mdw.p"} {return [mdWin $want $shown]}
     if {$host eq ".pw.ed"} {
         set pw .hp
     } else {
@@ -9483,6 +9500,50 @@ proc qc::mdPane {host want} {
         $pw forget $f
     }
     return 0
+}
+
+# Pré-visualização da janela principal numa janela própria (.mdw, com o
+# painel em .mdw.p): mostra/esconde; 1 se acabou de aparecer.
+proc qc::mdWin {want shown} {
+    variable cfg
+    variable C
+    if {$want && !$shown} {
+        if {![winfo exists .mdw]} {
+            toplevel .mdw -background $C(ui)
+            wm withdraw .mdw
+            wm minsize .mdw 250 200
+            if {[catch {wm geometry .mdw $cfg(mdgeom)}] || $cfg(mdgeom) eq ""} {
+                set w [expr {max(400, [winfo width .] * 45 / 100)}]
+                set h [expr {max(350, [winfo height .])}]
+                wm geometry .mdw ${w}x$h+[expr {[winfo rootx .] + [winfo width .] - $w}]+[winfo rooty .]
+            }
+            buildPreview .mdw.p .pw.ed
+            pack .mdw.p -fill both -expand 1
+            foreach {seq cmd} $::qc::globalKeys {catch {bind .mdw $seq $cmd}}
+            # fechar a janela = desligar a pré-visualização
+            wm protocol .mdw WM_DELETE_WINDOW {set ::qc::cfg(mdpreview) 0; qc::mdApply}
+        }
+        wm deiconify .mdw
+        return 1
+    } elseif {!$want && $shown} {
+        set cfg(mdgeom) [wm geometry .mdw]
+        wm withdraw .mdw
+    }
+    return 0
+}
+
+# Pré-visualização da janela principal em janela própria (1) ou como painel (0).
+proc qc::mdSepSet {sep} {
+    variable cfg
+    set cfg(mdsep) [expr {!$sep}]
+    set on [mdShown .pw.ed]
+    if {$on} {mdPane .pw.ed 0}
+    set cfg(mdsep) $sep
+    if {$on} {
+        mdApply
+        # tclint-disable-next-line command-args
+        after idle [list qc::mdRender .pw.ed]
+    }
 }
 
 # Mostra/esconde os painéis conforme a aba de cada janela e a opção.
@@ -9539,6 +9600,9 @@ proc qc::mdRender {{host ""}} {
     set w [mdPv $host].t
     if {![winfo exists $w]} {return}
     set f [expr {$ed eq $::qc::ed ? $::qc::file : $::qc::TB($ed,file)}]
+    if {$w eq ".mdw.p.t"} {
+        wm title .mdw "Pré-visualização — [expr {$f ne "" ? [file tail $f] : "sem nome"}]"
+    }
     set MD(lines) {}
     set MD(rules) {}
     set MD(dir) [expr {$f ne "" ? [file dirname $f] : [pwd]}]

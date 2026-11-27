@@ -95,7 +95,10 @@ pode ser interrompida a qualquer momento.
 - Markdown: destaque no editor e pré-visualização ao lado (Exibir >
   Pré-visualização do Markdown, Ctrl+Shift+M, ou Ctrl+R), atualizada ao
   digitar e acompanhando a rolagem do editor; duplo clique na
-  pré-visualização leva à linha no editor. Arquivo > Exportar para HTML…
+  pré-visualização leva à linha no editor. Ela pode ir para uma janela
+  própria (botão ⇱ Janela no cabeçalho dela, ou Exibir > Pré-visualização
+  em janela própria), que lembra posição e tamanho; ⇲ Acoplar a traz de
+  volta para o lado do editor. Arquivo > Exportar para HTML…
   (Ctrl+Shift+E) gera uma página completa (tema claro/escuro, código
   colorido com as cores do editor); Arquivo > Abrir no navegador mostra
   uma cópia temporária no navegador (veja abaixo)
