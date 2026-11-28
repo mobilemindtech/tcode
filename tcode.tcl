@@ -115,7 +115,7 @@ namespace eval qc {
         fontsize 11 wrap 0 autoclear 1 recent {} geometry 1100x800
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
         terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
-        pretty 1 mdpreview 1 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
+        pretty 1 mdpreview 1 mdonly 0 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
         split {} difforient horizontal diffws 0
         rulers {80 120} rulerson 1 indentguides 1
     }
@@ -415,6 +415,12 @@ proc qc::setupTheme {} {
         -bordercolor $C(ui) -lightcolor $C(ui) -darkcolor $C(ui) -relief flat
     ttk::style map Tool.TButton -background [list disabled $C(ui) pressed $C(accent) active $C(uiactive)] \
         -bordercolor [list active #5e6164]
+    # seletor Texto | Dividido | Visualização (Markdown)
+    ttk::style configure Mode.Toolbutton -padding {7 2} -background $C(ui) \
+        -bordercolor $C(ui) -lightcolor $C(ui) -darkcolor $C(ui) -relief flat
+    ttk::style map Mode.Toolbutton \
+        -background [list selected $C(accent) active $C(uiactive)] \
+        -foreground [list selected #ffffff]
     ttk::style configure TEntry -fieldbackground $C(field) -foreground $C(edfg) \
         -bordercolor #555555 -lightcolor $C(field) -darkcolor $C(field) -padding 3
     ttk::style map TEntry -bordercolor [list focus $C(accent)]
@@ -501,6 +507,13 @@ proc qc::buildUI {} {
         focus $::qc::ed
     }
     pack .tb.lang -side right -padx 4
+    # modo de exibição do Markdown (só aparece com aba Markdown ativa)
+    ttk::frame .tb.md
+    foreach {v t} {editor "Texto" split "Dividido" preview "Visualização"} {
+        ttk::radiobutton .tb.md.$v -text $t -value $v -variable ::qc::mdMode \
+            -style Mode.Toolbutton -takefocus 0 -command qc::mdModeSet
+        pack .tb.md.$v -side left
+    }
 
     # Painel lateral (árvore de arquivos) | painéis editor / console
     ttk::panedwindow .hp -orient horizontal
@@ -6662,12 +6675,19 @@ proc qc::buildTabBar {c} {
     catch {bind $c <Shift-Button-5> {%W xview scroll 1 units}}
     # duplo clique no espaço vazio: novo arquivo
     bind $c <Double-1> {if {[%W find withtag current] eq ""} qc::newFile}
+    # arrastar uma aba para os lados muda a ordem (o clique na aba marca o início)
+    bind $c <B1-Motion> {qc::tabDrag %W %x}
+    bind $c <ButtonRelease-1> {qc::tabDrop %W}
 
     set m [menu .tabpop -tearoff 0]
     $m add command -label "Fechar" -accelerator Ctrl+F4 \
         -command {qc::closeTab $::qc::tabMenuW}
     $m add command -label "Fechar as outras" \
         -command {qc::closeOtherTabs $::qc::tabMenuW}
+    $m add command -label "Fechar as da esquerda" \
+        -command {qc::closeSideTabs $::qc::tabMenuW 0}
+    $m add command -label "Fechar as da direita" \
+        -command {qc::closeSideTabs $::qc::tabMenuW 1}
     $m add command -label "Desacoplar em nova janela" -accelerator Ctrl+Shift+T \
         -command {qc::undock $::qc::tabMenuW}
     $m add command -label "Abrir à direita" -accelerator Ctrl+\\ \
@@ -6683,12 +6703,89 @@ proc qc::buildTabBar {c} {
 
 proc qc::tabMenu {w X Y} {
     set ::qc::tabMenuW $w
+    set d [dockedTabs]
+    set i [lsearch -exact $d $w]
+    .tabpop entryconfigure "Fechar as da esquerda" -state [expr {$i > 0 ? "normal" : "disabled"}]
+    .tabpop entryconfigure "Fechar as da direita" \
+        -state [expr {$i >= 0 && $i < [llength $d] - 1 ? "normal" : "disabled"}]
     .tabpop entryconfigure "Copiar caminho" \
         -state [expr {$::qc::TB($w,file) eq "" ? "disabled" : "normal"}]
     tk_popup .tabpop $X $Y
 }
 
 set ::qc::tabBarW 0
+
+# Fecha as abas da barra à direita (right=1) ou à esquerda de w; para se o
+# usuário cancelar o fechamento de alguma (arquivo modificado).
+proc qc::closeSideTabs {w right} {
+    set d [dockedTabs]
+    set i [lsearch -exact $d $w]
+    if {$i < 0} {return}
+    set side [expr {$right ? [lrange $d $i+1 end] : [lreverse [lrange $d 0 $i-1]]}]
+    foreach t $side {
+        if {[winfo exists $t] && ![closeTab $t]} {break}
+    }
+    if {[winfo exists $w]} {activateTab $w}
+}
+
+# --- arrastar abas ---
+# TBX: {aba x0 x1} de cada aba desenhada; DRAG: aba pressionada e x inicial.
+
+proc qc::tabPress {w x} {
+    variable DRAG
+    set DRAG [list $w $x 0]
+    activateTab $w
+}
+
+proc qc::tabDrag {c x} {
+    variable DRAG
+    variable TBX
+    if {![info exists DRAG] || ![llength $DRAG]} {return}
+    lassign $DRAG w x0 on
+    if {![winfo exists $w]} {set DRAG {}; return}
+    if {!$on} {
+        if {abs($x - $x0) < 8} {return}
+        set DRAG [list $w $x0 1]
+        $c configure -cursor sb_h_double_arrow
+    }
+    set cx [$c canvasx $x]
+    set me [lsearch -exact -index 0 $TBX $w]
+    if {$me < 0} {return}
+    lassign [lindex $TBX $me] - mx0 mx1
+    set ww [expr {$mx1 - $mx0}]
+    foreach r $TBX {
+        lassign $r t tx0 tx1
+        if {$t eq $w || $cx < $tx0 || $cx > $tx1} {continue}
+        set wt [expr {$tx1 - $tx0}]
+        # só troca quando o ponteiro ficaria sobre a aba depois da troca
+        # (abas de larguras diferentes não ficam trocando de lugar)
+        if {$tx0 > $mx0} {
+            if {$cx < $mx0 + $wt} {return}
+            tabMove $w $t 1
+        } else {
+            if {$cx > $tx0 + $ww} {return}
+            tabMove $w $t 0
+        }
+        return
+    }
+}
+
+proc qc::tabDrop {c} {
+    variable DRAG
+    if {[info exists DRAG] && [lindex $DRAG 2]} {$c configure -cursor ""}
+    set DRAG {}
+}
+
+# Põe a aba w logo depois (after=1) ou antes da aba t.
+proc qc::tabMove {w t after} {
+    variable tabs
+    set l [lsearch -exact -all -inline -not $tabs $w]
+    set i [lsearch -exact $l $t]
+    if {$i < 0} {return}
+    if {$after} {incr i}
+    set tabs [linsert $l $i $w]
+    drawTabs
+}
 
 # Só altera a barra de status se o texto mudou (evita relayout à toa).
 proc qc::setStatus {msg} {
@@ -6712,6 +6809,7 @@ proc qc::drawTabs {} {
     set ax0 0
     set ax1 0
     set n 0
+    set ::qc::TBX {}
     foreach w [dockedTabs] {
         incr n
         set f $TB($w,file)
@@ -6746,7 +6844,8 @@ proc qc::drawTabs {} {
         }
         $c lower tab$n
         $c raise $tt
-        $c bind tab$n <1> [list qc::activateTab $w]
+        lappend ::qc::TBX [list $w $x $x1]
+        $c bind tab$n <1> [list qc::tabPress $w %x]
         $c bind tab$n <2> [list qc::closeTab $w]
         $c bind tab$n <3> [list qc::tabMenu $w %X %Y]
         $c bind tab$n <Enter> [list qc::setStatus $f]
@@ -12965,12 +13064,20 @@ proc qc::mdPv {host} {
 }
 
 proc qc::mdShown {host} {
+    return [expr {[mdPlace $host] ne ""}]
+}
+
+# Onde está o painel da janela host: "" (escondido), pane (ao lado do
+# editor), over (no lugar do editor: só visualização) ou win (janela .mdw).
+proc qc::mdPlace {host} {
     set f [mdPv $host]
     if {$f eq ".mdw.p"} {
-        return [expr {[winfo exists .mdw] && [wm state .mdw] ne "withdrawn"}]
+        return [expr {[winfo exists .mdw] && [wm state .mdw] ne "withdrawn" ? "win" : ""}]
     }
-    if {$host eq ".pw.ed"} {return [expr {$f in [.hp panes]}]}
-    return [expr {[winfo exists $f] && $f in [[winfo parent $host].pw panes]}]
+    if {![winfo exists $f]} {return ""}
+    if {[winfo manager $f] eq "grid"} {return over}
+    set pw [expr {$host eq ".pw.ed" ? ".hp" : "[winfo parent $host].pw"}]
+    return [expr {$f in [$pw panes] ? "pane" : ""}]
 }
 
 proc qc::edLang {e} {
@@ -12992,9 +13099,17 @@ proc qc::mdVisible {} {
     return [mdWant [winfo parent $::qc::ed]]
 }
 
+# Aba de onde veio o que o painel de texto w mostra (a janela própria pode
+# estar mostrando um arquivo que não é o da aba ativa).
+proc qc::mdSrcEd {w} {
+    variable MD
+    if {[info exists MD(E,$w)] && [winfo exists $MD(E,$w)]} {return $MD(E,$w)}
+    return [hostEd $MD(H,$w)]
+}
+
 # Botões do painel: agem sobre a aba daquela janela.
 proc qc::mdAct {host cmd} {
-    set e [hostEd $host]
+    set e [mdSrcEd [mdPv $host].t]
     if {$e ne "" && [winfo exists $e]} {activateTab $e}
     $cmd
 }
@@ -13018,37 +13133,47 @@ proc qc::mdSash {host} {
     catch {$pw sashpos $k [expr {max(200, $wd - $w)}]}
 }
 
-# Inclui/remove o painel da janela host; 1 se acabou de ser incluído.
+# Inclui/remove o painel da janela host; 1 se acabou de aparecer.
+# cfg(mdonly): o painel cobre o editor (só visualização) em vez de ficar ao lado.
 proc qc::mdPane {host want} {
     variable cfg
     set f [mdPv $host]
-    set shown [mdShown $host]
-    if {$f eq ".mdw.p"} {return [mdWin $want $shown]}
-    if {$host eq ".pw.ed"} {
-        set pw .hp
-    } else {
-        set pw [winfo parent $host].pw
-    }
-    if {$want && !$shown} {
-        $pw add $f -weight 1
-        update idletasks
-        if {[winfo ismapped $pw] && [winfo width $pw] > 1} {
-            mdSash $host
-        } else {
-            # janela ainda sem tamanho (recém-criada): posiciona ao aparecer
-            bind $pw <Configure> [list apply {{pw host} {
-                if {[winfo width $pw] > 1} {
-                    bind $pw <Configure> {}
-                    qc::mdSash $host
-                }
-            }} $pw $host]
+    set cur [mdPlace $host]
+    if {$f eq ".mdw.p"} {return [mdWin $want [expr {$cur ne ""}]]}
+    set pw [expr {$host eq ".pw.ed" ? ".hp" : "[winfo parent $host].pw"}]
+    set to [expr {!$want ? "" : $cfg(mdonly) ? "over" : "pane"}]
+    if {$to eq $cur} {return 0}
+    switch -- $cur {
+        pane {
+            if {$host eq ".pw.ed"} {set cfg(mdw) [winfo width $f]}
+            $pw forget $f
         }
-        return 1
-    } elseif {!$want && $shown} {
-        if {$host eq ".pw.ed"} {set cfg(mdw) [winfo width $f]}
-        $pw forget $f
+        over {grid forget $f}
     }
-    return 0
+    switch -- $to {
+        pane {
+            $pw add $f -weight 1
+            update idletasks
+            if {[winfo ismapped $pw] && [winfo width $pw] > 1} {
+                mdSash $host
+            } else {
+                # janela ainda sem tamanho (recém-criada): posiciona ao aparecer
+                bind $pw <Configure> [list apply {{pw host} {
+                    if {[winfo width $pw] > 1} {
+                        bind $pw <Configure> {}
+                        qc::mdSash $host
+                    }
+                }} $pw $host]
+            }
+        }
+        over {
+            # sobre o texto, a régua e as barras; abas e busca continuam
+            set r [dict get [grid info $host.gut] -row]
+            grid $f -in $host -row $r -column 0 -columnspan 3 -rowspan 2 -sticky nsew
+            raise $f
+        }
+    }
+    return [expr {$cur eq "" && $to ne ""}]
 }
 
 # Pré-visualização da janela principal numa janela própria (.mdw, com o
@@ -13091,6 +13216,8 @@ proc qc::mdSepSet {sep} {
     set on [mdShown .pw.ed]
     if {$on} {mdPane .pw.ed 0}
     set cfg(mdsep) $sep
+    if {$sep} {set cfg(mdonly) 0}
+    mdModeBar
     if {$on} {
         mdApply
         # tclint-disable-next-line command-args
@@ -13105,6 +13232,10 @@ proc qc::mdApply {} {
     set act [expr {$::qc::ed ne "" && [winfo exists $::qc::ed] ? [winfo parent $::qc::ed] : ""}]
     foreach host [mdHosts] {
         set want [mdWant $host]
+        # a janela própria não some ao trocar de aba ou fechar o arquivo:
+        # continua com o último Markdown até ser fechada
+        if {$host eq ".pw.ed" && $::qc::cfg(mdsep) && $::qc::cfg(mdpreview)
+                && [mdShown $host]} {set want 1}
         if {[mdPane $host $want] && $host ne $act} {
             # tclint-disable-next-line command-args
             after idle [list qc::mdRender $host]
@@ -13115,6 +13246,12 @@ proc qc::mdApply {} {
         after cancel $MD(after)
         set MD(after) [after idle qc::mdRender]
     }
+    mdModeBar
+    # só visualização: o editor fica coberto, então o foco vai para o painel
+    if {$act ne "" && [mdPlace $act] eq "over"} {
+        # tclint-disable-next-line command-args
+        after idle [list qc::mdOverFocus $act]
+    }
     catch {
         set m .mb.file
         set st [expr {$::qc::lang eq "markdown" ? "normal" : "disabled"}]
@@ -13123,9 +13260,56 @@ proc qc::mdApply {} {
     }
 }
 
+# Seletor Texto | Dividido | Visualização: reflete as opções e só aparece
+# com uma aba Markdown ativa.
+proc qc::mdModeBar {} {
+    variable cfg
+    set ::qc::mdMode [expr {!$cfg(mdpreview) ? "editor"
+        : $cfg(mdonly) && !$cfg(mdsep) ? "preview" : "split"}]
+    if {![winfo exists .tb.md]} {return}
+    set on [expr {$::qc::lang eq "markdown"}]
+    if {$on && ![winfo ismapped .tb.md] && [winfo manager .tb.md] eq ""} {
+        pack .tb.md -side right -padx 4 -after .tb.lang
+    } elseif {!$on && [winfo manager .tb.md] ne ""} {
+        pack forget .tb.md
+    }
+}
+
+proc qc::mdModeSet {{mode ""}} {
+    variable cfg
+    if {$mode eq ""} {set mode $::qc::mdMode}
+    switch -- $mode {
+        editor  {set cfg(mdpreview) 0}
+        split   {set cfg(mdpreview) 1; set cfg(mdonly) 0}
+        preview {
+            set cfg(mdpreview) 1
+            set cfg(mdonly) 1
+            # só visualização é no lugar do editor: volta da janela própria
+            if {$cfg(mdsep)} {mdSepSet 0}
+        }
+    }
+    mdApply
+    if {$mode ne "preview" && $::qc::ed ne "" && [winfo exists $::qc::ed]} {
+        focus $::qc::ed
+    }
+}
+
+proc qc::mdOverFocus {host} {
+    if {![winfo exists $host] || [mdPlace $host] ne "over"} {return}
+    set e [hostEd $host]
+    set fw [focus]
+    if {$fw eq "" || $fw eq $e} {focus [mdPv $host].t}
+}
+
 # Ctrl+Shift+M / Exibir > Pré-visualização do Markdown
 proc qc::mdToggle {} {
     variable cfg
+    # a janela própria aberta pode ser fechada de qualquer aba
+    if {$cfg(mdsep) && $cfg(mdpreview) && [mdShown .pw.ed]} {
+        set cfg(mdpreview) 0
+        mdApply
+        return
+    }
     if {$::qc::lang ne "markdown"} {
         set ::qc::status "A pré-visualização é para arquivos Markdown"
         return
@@ -13152,6 +13336,7 @@ proc qc::mdRender {{host ""}} {
     set w [mdPv $host].t
     if {![winfo exists $w]} {return}
     set f [expr {$ed eq $::qc::ed ? $::qc::file : $::qc::TB($ed,file)}]
+    set MD(E,$w) $ed
     if {$w eq ".mdw.p.t"} {
         wm title .mdw "Pré-visualização — [expr {$f ne "" ? [file tail $f] : "sem nome"}]"
     }
@@ -13522,6 +13707,8 @@ proc qc::mdSyncNow {{host ""}} {
     if {![winfo exists $host] || ![mdShown $host]} {return}
     set ed [hostEd $host]
     set w [mdPv $host].t
+    # janela própria mostrando outro arquivo (a aba ativa não é Markdown)
+    if {[info exists MD(E,$w)] && $MD(E,$w) ne $ed} {return}
     if {![winfo exists $ed] || ![llength $MD(L,$w)]} {return}
     set lines $MD(L,$w)
     lassign [$ed yview] top bot
@@ -13551,8 +13738,13 @@ proc qc::mdSyncNow {{host ""}} {
 
 # Duplo clique na pré-visualização: leva o editor à linha do bloco.
 proc qc::mdGotoSource {w x y} {
-    set e [hostEd $::qc::MD(H,$w)]
+    set e [mdSrcEd $w]
     if {$e eq "" || ![winfo exists $e]} {return}
+    # só visualização: volta a dividir para ver o editor
+    if {[mdPlace $::qc::MD(H,$w)] eq "over"} {
+        set ::qc::cfg(mdonly) 0
+        mdApply
+    }
     activateTab $e
     set idx [$w index @$x,$y]
     set m [$w mark previous "$idx +1c"]

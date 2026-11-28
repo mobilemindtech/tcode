@@ -30,8 +30,9 @@ pode ser interrompida a qualquer momento.
   lugar de palavras liga/desliga
 - Abas: cada arquivo aberto tem a sua (com desfazer, cursor e linguagem
   próprios); ● marca alterações não salvas, o botão do meio fecha, o botão
-  direito tem Fechar / Fechar as outras / Copiar caminho. As abas são
-  reabertas na próxima vez
+  direito tem Fechar / Fechar as outras / Fechar as da esquerda / Fechar
+  as da direita / Copiar caminho. Arraste uma aba para os lados para mudar
+  a ordem. As abas são reabertas na próxima vez, na mesma ordem
 - Editor dividido: Arquivo > Dividir à direita (Ctrl+\\) ou Dividir abaixo
   (Ctrl+|), ou Abrir à direita/abaixo no menu da aba, leva a aba para um
   segundo painel ao lado ou abaixo dos outros. O botão ⇅/⇆ do painel troca a
@@ -144,7 +145,12 @@ pode ser interrompida a qualquer momento.
   pré-visualização leva à linha no editor. Ela pode ir para uma janela
   própria (botão ⇱ Janela no cabeçalho dela, ou Exibir > Pré-visualização
   em janela própria), que lembra posição e tamanho; ⇲ Acoplar a traz de
-  volta para o lado do editor. Para pesquisar no texto renderizado, clique
+  volta para o lado do editor. A janela própria fica aberta ao trocar de
+  aba ou fechar o arquivo (mostra o último Markdown até ser fechada). Com
+  uma aba Markdown ativa, a barra de ferramentas mostra Texto / Dividido /
+  Visualização: só o editor, editor e pré-visualização lado a lado, ou só a
+  pré-visualização no lugar do editor (duplo clique nela volta a dividir e
+  leva à linha). Para pesquisar no texto renderizado, clique
   na pré-visualização e use Ctrl+F (ou o botão 🔍 no cabeçalho): todas as
   ocorrências ficam destacadas, Enter/F3 vai para a próxima e Shift+Enter/
   Shift+F3 para a anterior. Arquivo > Exportar para HTML…
