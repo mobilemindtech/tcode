@@ -12685,6 +12685,8 @@ proc qc::buildPreview {f host} {
         -command [list qc::mdAct $host qc::mdBrowser]
     ttk::button $f.head.e -text "Exportar HTML…" -style Head.TButton -takefocus 0 \
         -command [list qc::mdAct $host qc::mdExport]
+    ttk::button $f.head.f -text "🔍" -style Head.TButton -takefocus 0 \
+        -command [list qc::mdFindShow $f]
     pack $f.head.x -side right
     # só a da janela principal pode ir para uma janela própria (e voltar)
     if {$host eq ".pw.ed"} {
@@ -12693,7 +12695,7 @@ proc qc::buildPreview {f host} {
             -style Head.TButton -takefocus 0 -command [list qc::mdSepSet [expr {!$sep}]]
         pack $f.head.s -side right
     }
-    pack $f.head.b $f.head.e -side right
+    pack $f.head.b $f.head.e $f.head.f -side right
     pack $f.head.l -side left -fill x -expand 1
     set w [text $f.t -background $C(edbg) -foreground $C(mdfg) -wrap word \
         -font [mdFont body] -bd 0 -highlightthickness 0 -padx 18 -pady 12 \
@@ -12705,6 +12707,7 @@ proc qc::buildPreview {f host} {
     grid $w $f.sy -sticky nsew
     grid columnconfigure $f 0 -weight 1
     grid rowconfigure $f 1 -weight 1
+    mdFindBar $f
     set MD(H,$w) $host
     set MD(L,$w) {}
     set MD(R,$w) {}
@@ -12723,6 +12726,13 @@ proc qc::buildPreview {f host} {
         bind QcMdView $ev break
     }
     bind $w <Double-1> {qc::mdGotoSource %W %x %y; break}
+    # desabilitado, o text não pega o foco sozinho; com foco, Ctrl+F busca aqui
+    bind $w <1> {focus %W}
+    bind $w <Control-f> [list qc::mdFindShow $f]
+    bind $w <F3> [list qc::mdFindNext $f 1]
+    bind $w <Shift-F3> [list qc::mdFindNext $f 0]
+    bind $w <Escape> [list qc::mdFindHide $f]
+    foreach ev {<Control-f> <F3> <Shift-F3> <Escape>} {bind $w $ev +break}
     bind $w <Configure> [list qc::mdRules $w]
     bind $w <Control-MouseWheel> {qc::zoom [expr {%D > 0 ? 1 : -1}]; break}
 
@@ -12755,7 +12765,146 @@ proc qc::buildPreview {f host} {
         }
         $w tag configure syn_$t {*}$opts
     }
+    $w tag configure mdfound -background $C(found)
+    $w tag configure mdcur -background #8a6d1f -foreground #ffffff
     $w tag raise sel
+}
+
+# --- busca na pré-visualização ----------------------------------------------
+# Barra (oculta) na linha 2 do painel f; estado em mdF(f,...).
+
+proc qc::mdFindBar {f} {
+    variable mdF
+    set b $f.find
+    ttk::frame $b -padding {4 3}
+    set mdF($f,pat) ""
+    set mdF($f,case) 0
+    set mdF($f,info) ""
+    set mdF($f,after) ""
+    set mdF($f,on) 0
+    set mdF($f,n) 0
+    ttk::label $b.l -text "Localizar:"
+    ttk::entry $b.pat -textvariable ::qc::mdF($f,pat) -width 26
+    ttk::button $b.prev -text "▲" -width 3 -takefocus 0 -command [list qc::mdFindNext $f 0]
+    ttk::button $b.next -text "▼" -width 3 -takefocus 0 -command [list qc::mdFindNext $f 1]
+    ttk::checkbutton $b.case -text "Aa" -takefocus 0 -variable ::qc::mdF($f,case) \
+        -command [list qc::mdFindMark $f 1]
+    ttk::label $b.info -textvariable ::qc::mdF($f,info) -foreground #8a8a8a
+    ttk::button $b.x -text "✕" -width 3 -style Tool.TButton -takefocus 0 \
+        -command [list qc::mdFindHide $f]
+    pack $b.l $b.pat $b.prev $b.next $b.case -side left -padx 2
+    pack $b.info -side left -padx 8
+    pack $b.x -side right
+    set e $b.pat
+    bindtags $e [list $e QcKeys TEntry [winfo toplevel $e] all]
+    bind $e <Return> [list qc::mdFindNext $f 1]
+    bind $e <Shift-Return> [list qc::mdFindNext $f 0]
+    bind $e <F3> [list qc::mdFindNext $f 1]
+    bind $e <Shift-F3> [list qc::mdFindNext $f 0]
+    bind $e <Escape> [list qc::mdFindHide $f]
+    bind $e <Control-f> [list $e selection range 0 end]
+    bind $e <KeyRelease> [list qc::mdFindSched $f]
+    foreach ev {<Return> <Shift-Return> <F3> <Shift-F3> <Escape> <Control-f>} {
+        bind $e $ev +break
+    }
+    bind $b <Destroy> [list array unset ::qc::mdF $f,*]
+}
+
+proc qc::mdFindShow {f} {
+    set t $f.t
+    set e $f.find.pat
+    if {!$::qc::mdF($f,on)} {grid $f.find - -sticky ew}
+    set ::qc::mdF($f,on) 1
+    set s [$t tag ranges sel]
+    if {[llength $s]} {
+        set s [$t get {*}[lrange $s 0 1]]
+        if {$s ne "" && [string first \n $s] < 0} {set ::qc::mdF($f,pat) $s}
+    }
+    focus $e
+    $e selection range 0 end
+    $e icursor end
+    mdFindMark $f 1
+}
+
+proc qc::mdFindHide {f} {
+    if {![winfo exists $f.find]} {return}
+    grid remove $f.find
+    set ::qc::mdF($f,on) 0
+    $f.t tag remove mdfound 1.0 end
+    $f.t tag remove mdcur 1.0 end
+    focus $f.t
+}
+
+proc qc::mdFindSched {f} {
+    variable mdF
+    if {![info exists mdF($f,after)]} {return}
+    after cancel $mdF($f,after)
+    # tclint-disable-next-line command-args
+    set mdF($f,after) [after 120 [list qc::mdFindMark $f 1]]
+}
+
+# Destaca todas as ocorrências; jump = vai para a primeira a partir da vista.
+proc qc::mdFindMark {f {jump 0}} {
+    variable mdF
+    set t $f.t
+    if {![winfo exists $t] || ![info exists mdF($f,pat)]} {return}
+    $t tag remove mdfound 1.0 end
+    $t tag remove mdcur 1.0 end
+    $f.find.pat configure -style TEntry
+    set mdF($f,info) ""
+    set pat $mdF($f,pat)
+    if {$pat eq "" || !$mdF($f,on)} {return}
+    set o [expr {$mdF($f,case) ? {} : {-nocase}}]
+    set cnt {}
+    set hits [$t search {*}$o -all -count cnt -- $pat 1.0 end]
+    set r {}
+    foreach h $hits n $cnt {lappend r $h "$h +${n}c"}
+    if {[llength $r]} {$t tag add mdfound {*}$r}
+    $t tag raise mdfound
+    $t tag raise mdcur
+    $t tag raise sel
+    set mdF($f,n) [llength $hits]
+    if {![llength $hits]} {
+        set mdF($f,info) "nenhuma"
+        $f.find.pat configure -style NotFound.TEntry
+        return
+    }
+    set mdF($f,info) "[llength $hits] ocorrência(s)"
+    if {$jump} {
+        $t mark set mdfpos "@0,0 -1c"
+        mdFindNext $f 1
+    }
+}
+
+proc qc::mdFindNext {f fwd} {
+    variable mdF
+    set t $f.t
+    if {![winfo exists $t]} {return}
+    if {!$mdF($f,on) || $mdF($f,pat) eq ""} {mdFindShow $f; return}
+    set o [expr {$mdF($f,case) ? {} : {-nocase}}]
+    if {[lsearch [$t mark names] mdfpos] < 0} {$t mark set mdfpos 1.0}
+    set cur [$t tag ranges mdcur]
+    if {$fwd} {
+        set from [expr {[llength $cur] ? [lindex $cur 0] : "mdfpos"}]
+        set i [$t search -forwards {*}$o -count n -- $mdF($f,pat) "$from +1c" end]
+        if {$i eq ""} {set i [$t search -forwards {*}$o -count n -- $mdF($f,pat) 1.0 end]}
+    } else {
+        set from [expr {[llength $cur] ? [lindex $cur 0] : "mdfpos"}]
+        set i [$t search -backwards {*}$o -count n -- $mdF($f,pat) $from 1.0]
+        if {$i eq ""} {set i [$t search -backwards {*}$o -count n -- $mdF($f,pat) end 1.0]}
+    }
+    $t tag remove mdcur 1.0 end
+    if {$i eq ""} {return}
+    $t tag add mdcur $i "$i +${n}c"
+    $t mark set mdfpos $i
+    $t see $i
+    # posição: quantas ocorrências começam até i
+    set pos 0
+    foreach {a b} [$t tag ranges mdfound] {
+        if {[$t compare $a > $i]} break
+        incr pos
+    }
+    set mdF($f,info) "$pos de $mdF($f,n)"
 }
 
 # Fonte da pré-visualização: kind = body | h1..h6 | mono; b/i = negrito/itálico.
@@ -12920,6 +13069,9 @@ proc qc::mdWin {want shown} {
             buildPreview .mdw.p .pw.ed
             pack .mdw.p -fill both -expand 1
             foreach {seq cmd} $::qc::globalKeys {catch {bind .mdw $seq $cmd}}
+            bind .mdw <Control-f> {qc::mdFindShow .mdw.p}
+            bind .mdw <F3> {qc::mdFindNext .mdw.p 1}
+            bind .mdw <Shift-F3> {qc::mdFindNext .mdw.p 0}
             # fechar a janela = desligar a pré-visualização
             wm protocol .mdw WM_DELETE_WINDOW {set ::qc::cfg(mdpreview) 0; qc::mdApply}
         }
@@ -13030,6 +13182,10 @@ proc qc::mdRender {{host ""}} {
     set MD(D,$w) $MD(dir)
     mdRules $w
     mdSyncNow $host
+    # busca aberta: refaz os destaques no texto novo, sem pular
+    if {[info exists ::qc::mdF([winfo parent $w],on)] && $::qc::mdF([winfo parent $w],on)} {
+        mdFindMark [winfo parent $w]
+    }
 }
 
 # Tag de margens (criada sob demanda).
