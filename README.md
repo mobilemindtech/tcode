@@ -52,6 +52,32 @@ pode ser interrompida a qualquer momento.
     repositório: lista de commits com filtro; para o commit escolhido, a
     mensagem e os arquivos alterados, com Comparar com o anterior, Comparar
     com o atual e Abrir esta versão
+- Ir para arquivo (Ctrl+P ou Ctrl+Shift+N): lista os arquivos da pasta aberta filtrando
+  enquanto se digita, com as letras na ordem (`mtcl` acha `main.tcl`); sem nada digitado,
+  mostra as abas e os recentes. `nome:120` abre na linha 120, `pasta/nome` casa o caminho e
+  `@nome` (ou Ctrl+Alt+N) procura nos nomes definidos (proc, def, função…) das abas e da
+  pasta. Nome igual, começo do nome e arquivos abertos/recentes vêm primeiro.
+- Procurar em arquivos (Ctrl+Alt+F): procura nas abas abertas e em todos os arquivos de
+  texto da pasta, em segundo plano, com Aa (maiúsculas), Palavra inteira e regex, e um
+  filtro de nomes (`*.tcl *.md`, `!*.min.js` exclui). Os resultados ficam agrupados por
+  arquivo; ao selecionar um, o arquivo aparece embaixo num editor de verdade, já na linha e
+  com o trecho selecionado, onde dá para editar e salvar (Ctrl+S) ali mesmo, com destaque,
+  desfazer e os atalhos do editor. Se o arquivo já está aberto numa aba, a prévia usa essa
+  mesma aba (alterações e desfazer compartilhados) e a devolve à barra ao mudar de arquivo;
+  arquivo fechado abre só na prévia (se for alterado e não salvo, vira aba). Enter, duplo
+  clique ou "Abrir na aba" leva para a barra de abas. Com "Substituir por", cada
+  ocorrência ganha uma caixa e "Substituir marcados" troca só as marcadas (em regex, `&` e
+  `\1`…`\9` na troca), do mesmo jeito que a renomeação: abas no buffer, os outros arquivos
+  no disco, e Editar > Desfazer em arquivos volta.
+- Renomear símbolo (Shift+F6, Editar > Renomear símbolo… ou menu de contexto): troca
+  o nome no cursor em todas as abas abertas e arquivos da pasta (ou só no arquivo atual).
+  Casa o nome inteiro segundo a regex de palavra da linguagem de cada arquivo, incluindo a
+  última parte de nomes qualificados (`ns::nome`). Uma janela lista as ocorrências por
+  arquivo, com prévia da linha antes/depois; cada ocorrência ou arquivo pode ser desmarcado
+  (arquivos de outra linguagem começam desmarcados) e o duplo clique abre o local. Avisa se
+  o novo nome é inválido ou se já existe uma definição com ele. Abas abertas mudam no buffer
+  (Ctrl+Z desfaz, nada é salvo); os outros arquivos são gravados no disco. Editar > Desfazer
+  em arquivos volta tudo o que não foi mexido depois.
 - Ir para definição (F12 ou Ctrl+clique, Alt+← volta): com Ctrl
   pressionado, os nomes que têm definição ficam sublinhados. Procura nas abas abertas e nos
   arquivos da pasta aberta; com mais de uma definição, mostra um menu para
@@ -287,6 +313,10 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Ctrl+G / Ctrl+L | Ir para linha |
 | Ctrl+Shift+L | Listar TODOs/FIXMEs do arquivo |
 | F12 / Alt+← | Ir para definição / Voltar |
+| Shift+F6 | Renomear símbolo em todos os arquivos |
+| Ctrl+P / Ctrl+Shift+N | Ir para arquivo (`nome:linha`, `@símbolo`) |
+| Ctrl+Alt+N | Ir para símbolo |
+| Ctrl+Alt+F | Procurar / substituir em arquivos |
 | Ctrl+D | Selecionar palavra / próxima ocorrência (vários cursores) |
 | Alt+F3 | Selecionar todas as ocorrências |
 | Ctrl+clique | Ir para definição (com Ctrl, o nome que tem definição fica sublinhado); fora de um nome assim, adicionar cursor |

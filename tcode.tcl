@@ -644,13 +644,19 @@ proc qc::buildMenus {} {
     $m add separator
     $m add command -label "Localizar…" -accelerator Ctrl+F -command {qc::showFind 0}
     $m add command -label "Substituir…" -accelerator Ctrl+H -command {qc::showFind 1}
+    $m add command -label "Procurar em arquivos…" -accelerator Ctrl+Alt+F -command qc::findInFiles
     $m add command -label "Localizar próximo" -accelerator F3 -command {qc::findNext 1}
     $m add command -label "Localizar anterior" -accelerator Shift+F3 -command {qc::findNext 0}
+    $m add command -label "Ir para arquivo…" -accelerator Ctrl+P -command qc::quickOpen
+    $m add command -label "Ir para símbolo…" -accelerator Ctrl+Alt+N -command {qc::quickOpen @}
     $m add command -label "Ir para linha…" -accelerator Ctrl+G -command qc::gotoDialog
     $m add command -label "Ir para definição" -accelerator F12 -command qc::goToDefinition
     $m add command -label "Voltar" -accelerator Alt+← -command qc::navBack
     $m add command -label "Listar TODOs…" -accelerator Ctrl+Shift+L -command qc::todoList
     $m add command -label "Listar definições não usadas…" -command qc::unusedList
+    $m add separator
+    $m add command -label "Renomear símbolo…" -accelerator Shift+F6 -command qc::renameSymbol
+    $m add command -label "Desfazer em arquivos" -state disabled -command qc::rnUndoLast
 
     set m [menu .mb.lang -tearoff 0]
     .mb add cascade -label Linguagem -menu $m
@@ -739,6 +745,7 @@ proc qc::buildMenus {} {
     # menus de contexto
     set m [menu .edpop -tearoff 0]
     $m add command -label "Ir para definição" -accelerator F12 -command qc::goToDefinition
+    $m add command -label "Renomear símbolo…" -accelerator Shift+F6 -command qc::renameSymbol
     $m add separator
     $m add command -label "Recortar" -command {event generate $::qc::ed <<Cut>>}
     $m add command -label "Copiar" -command {event generate $::qc::ed <<Copy>>}
@@ -897,6 +904,11 @@ proc qc::setupBindings {} {
         <Control-braceright> qc::unfoldCursor
         <F8>                qc::lint
         <F12>               qc::goToDefinition
+        <Shift-F6>          qc::renameSymbol
+        <Control-p>         qc::quickOpen
+        <Control-N>         qc::quickOpen
+        <Control-Alt-n>     {qc::quickOpen @}
+        <Control-Alt-f>     qc::findInFiles
         <Alt-Left>          qc::navBack
         <Control-plus>      {qc::zoom 1}
         <Control-equal>     {qc::zoom 1}
@@ -6165,14 +6177,18 @@ proc qc::edRaise {w} {
     }
 }
 
-proc qc::activateTab {w} {
+# Com quiet, não traz a janela para a frente nem põe o foco no editor (a
+# prévia da busca em arquivos muda de arquivo com o foco na lista).
+proc qc::activateTab {w {quiet 0}} {
     variable ed
     variable TB
     variable lang
     variable dockCur
     if {$w eq $ed} {
-        edRaise $w
-        focus $w
+        if {!$quiet} {
+            edRaise $w
+            focus $w
+        }
         return
     }
     tipHide
@@ -6210,8 +6226,10 @@ proc qc::activateTab {w} {
     updateCursor
     mdApply
     splitMark
-    edRaise $w
-    focus $w
+    if {!$quiet} {
+        edRaise $w
+        focus $w
+    }
 }
 
 # --- abas desacopladas -----------------------------------------------------
@@ -6301,6 +6319,11 @@ proc qc::isSplit {host} {
     string match .pw.sv* $host
 }
 
+# Editor embutido na prévia da busca em arquivos (.ff.pf.eN).
+proc qc::isEmbed {host} {
+    string match .ff.* $host
+}
+
 proc qc::undock {{w ""} {geom ""}} {
     variable C
     variable cfg
@@ -6379,7 +6402,9 @@ proc qc::waitMapped {w {ms 1000}} {
 proc qc::dock {{w ""}} {
     if {$w eq ""} {set w $::qc::ed}
     if {![winfo exists $w] || [winfo parent $w] eq ".pw.ed"} {return}
-    set top [hostFrame $w]
+    set emb [isEmbed [winfo parent $w]]
+    # da prévia da busca sai só o editor; a janela continua
+    set top [expr {$emb ? [winfo parent $w] : [hostFrame $w]}]
     set sp [isSplit [winfo parent $w]]
     set n .pw.ed.t[incr ::qc::tabSeq]
     edCreate $n $w
@@ -6391,8 +6416,9 @@ proc qc::dock {{w ""}} {
     if {$sp} {splitOff}
     destroy $top
     catch {interp alias {} $w {}}
+    if {$emb} {ffPvMode msg}
     drawTabs
-    set ::qc::status [expr {$sp ? "Divisão fechada" : "Aba acoplada"}]
+    set ::qc::status [expr {$sp ? "Divisão fechada" : $emb ? "Aberto na barra de abas" : "Aba acoplada"}]
 }
 
 # Ctrl+Shift+T
@@ -6523,7 +6549,8 @@ proc qc::floatTitle {w} {
     set name [expr {$f eq "" ? "Sem título" : [file tail $f]}]
     set mod [expr {[$w edit modified] ? " •" : ""}]
     set dir [expr {$f eq "" ? "" : "  —  [file dirname $f]"}]
-    if {![isSplit [winfo parent $w]]} {wm title $top "$name$mod$dir  —  qconsole"}
+    set host [winfo parent $w]
+    if {![isSplit $host] && ![isEmbed $host]} {wm title $top "$name$mod$dir  —  qconsole"}
     $top.head.l configure -text "$name$mod"
 }
 
@@ -6580,9 +6607,11 @@ proc qc::closeTab {w} {
     } else {
         if {$w eq $::qc::ed} {activateTab $::qc::dockCur}
         edDrop $w
-        set top [hostFrame $w]
+        set emb [isEmbed $host]
+        set top [expr {$emb ? $host : [hostFrame $w]}]
         if {[isSplit [winfo parent $w]]} {splitOff}
         destroy $top
+        if {$emb} {ffPvMode msg}
     }
     catch {interp alias {} $w {}}
     array unset TB $w,*
@@ -8705,6 +8734,1590 @@ proc qc::ghDiff {top mode} {
 }
 
 # ---------------------------------------------------------------------------
+# Refatorar: renomear símbolo em todos os arquivos da pasta
+# ---------------------------------------------------------------------------
+# Shift+F6 num nome: acha as ocorrências dele (o nome inteiro, ou a última
+# parte de um nome qualificado como ns::nome) nas abas abertas e nos arquivos
+# da pasta, segundo a regex de palavra da linguagem de cada arquivo; mostra
+# tudo numa lista com prévia, onde cada arquivo/ocorrência pode ser
+# desmarcado. Arquivos de outra linguagem começam desmarcados. Abas abertas
+# mudam no buffer (Ctrl+Z desfaz, nada é salvo); os demais arquivos são
+# gravados no disco. Editar > Desfazer em arquivos volta tudo o que não mudou depois.
+# Estado da janela em RN(<top>,...); RN(<top>,src) = lista de
+# {arquivo aba linguagem texto ocorrências}, ocorrência = {linha col marcada}.
+
+namespace eval qc {
+    variable RN
+    array set RN {}
+    variable rnUndo {} ;# última renomeação/substituição: {rótulo {{arquivo aba antes depois} ...}}
+}
+
+# Ocorrências de name em data (lista de {linha col}, linha a partir de 1).
+proc qc::rnScan {data name re} {
+    set out {}
+    set n [string length $name]
+    set g [expr {[lindex [regexp -about $re] 0] + 1}]
+    set qn ::$name
+    set ln 0
+    foreach line [split $data \n] {
+        incr ln
+        if {[string first $name $line] < 0} {continue}
+        set all [regexp -all -inline -indices -- $re $line]
+        for {set i 0} {$i < [llength $all]} {incr i $g} {
+            lassign [lindex $all $i] a z
+            set w [string range $line $a $z]
+            if {$w eq $name} {
+                lappend out [list $ln $a]
+            } elseif {[string range $w end-[expr {$n + 1}] end] eq $qn} {
+                lappend out [list $ln [expr {$z - $n + 1}]]
+            }
+        }
+    }
+    return $out
+}
+
+# Termina já a varredura da pasta (até ~3 s), para a lista ficar completa.
+proc qc::projIndexFinish {} {
+    variable PS
+    if {$PS(root) eq ""} {return}
+    set t0 [clock milliseconds]
+    while {!$PS(done) && [clock milliseconds] - $t0 < 3000} {
+        after cancel $PS(after)
+        projIndexStep
+    }
+}
+
+# Fontes a examinar: {arquivo aba} — a aba ativa, as abas da pasta (todas,
+# sem pasta aberta) e os arquivos da pasta que não estão abertos.
+proc qc::rnSources {local} {
+    variable PX
+    variable cfg
+    variable TB
+    set cur $::qc::ed
+    if {$local} {return [list [list $TB($cur,file) $cur]]}
+    set root $cfg(folder)
+    set out {}
+    set seen [dict create]
+    foreach w $::qc::tabs {
+        set f $TB($w,file)
+        if {$w ne $cur && $root ne "" && ($f eq "" || [string first $root/ $f] != 0)} {
+            continue
+        }
+        lappend out [list $f $w]
+        if {$f ne ""} {dict set seen $f 1}
+    }
+    if {$root ne ""} {
+        projIndexFinish
+        foreach f [lsort [array names PX]] {
+            if {![dict exists $seen $f]} {lappend out [list $f ""]}
+        }
+    }
+    return $out
+}
+
+proc qc::rnImages {} {
+    variable C
+    foreach nm {qcChkOff qcChkOn qcChkPart} {
+        catch {image delete $nm}
+        image create photo $nm -width 14 -height 14
+        $nm put $C(gutfg) -to 1 1 13 13
+        $nm put $C(edbg) -to 2 2 12 12
+    }
+    qcChkPart put $C(edfg) -to 4 4 10 10
+    foreach {x y} {3 7 4 8 5 9 6 10 7 9 8 8 9 7 10 6 11 5 12 4} {
+        qcChkOn put $C(edfg) -to $x [expr {$y - 1}] [expr {$x + 1}] [expr {$y + 1}]
+    }
+}
+
+# Shift+F6: renomeia o nome no cursor.
+proc qc::renameSymbol {} {
+    variable ed
+    variable C
+    variable RN
+    variable cfg
+    set wd [wordAt insert 1]
+    if {![llength $wd]} {
+        set ::qc::status "Nenhum nome no cursor"
+        return
+    }
+    lassign $wd full a
+    foreach t [$ed tag names $a] {
+        if {$t eq "keyword"} {
+            set ::qc::status "$full é palavra-chave da linguagem"
+            return
+        }
+    }
+    set name [defKey $full]
+    set lang [edLang $ed]
+
+    set top .rn
+    destroy $top
+    array unset RN $top,*
+    rnImages
+    toplevel $top -background $C(ui)
+    wm withdraw $top
+    wm title $top "Renomear $name  —  qconsole"
+    wm transient $top .
+    wm geometry $top 900x600+[expr {[winfo rootx .] + 80}]+[expr {[winfo rooty .] + 60}]
+    wm minsize $top 500 300
+    array set RN [list $top,name $name $top,lang $lang $top,new $name \
+        $top,local [expr {$cfg(folder) eq ""}] $top,src {} $top,ed $ed]
+
+    set b [ttk::frame $top.bar -padding {8 8 8 4}]
+    ttk::label $b.l -text "Renomear  $name  para:"
+    ttk::entry $b.e -width 36 -textvariable ::qc::RN($top,new) -font QcMono
+    ttk::checkbutton $b.loc -text "Só neste arquivo" -variable ::qc::RN($top,local) \
+        -command [list qc::rnFill $top]
+    pack $b.l -side left
+    pack $b.e -side left -padx 6 -fill x -expand 1
+    pack $b.loc -side left -padx {6 0}
+    ttk::label $top.info -padding {8 0 8 4}
+    pack $b $top.info -side top -fill x
+    if {$cfg(folder) eq ""} {$b.loc state disabled}
+
+    set bb [ttk::frame $top.act -padding {8 4 8 8}]
+    ttk::label $bb.h -text "Espaço/clique na caixa: marcar   Duplo clique: abrir" \
+        -foreground $C(gutfg)
+    ttk::button $bb.ok -text "Renomear" -command [list qc::rnApply $top]
+    ttk::button $bb.no -text "Cancelar" -command [list destroy $top]
+    pack $bb.h -side left
+    pack $bb.no $bb.ok -side right -padx {4 0}
+    pack $bb -side bottom -fill x
+
+    ttk::panedwindow $top.pw -orient vertical
+    set lf [ttk::frame $top.lf]
+    set tv [ttk::treeview $lf.tv -show tree -selectmode browse \
+        -yscrollcommand [list $lf.sy set]]
+    ttk::scrollbar $lf.sy -orient vertical -command [list $tv yview]
+    grid $tv $lf.sy -sticky nsew
+    grid columnconfigure $lf 0 -weight 1
+    grid rowconfigure $lf 0 -weight 1
+    set pf [ttk::frame $top.pf]
+    set pv [text $pf.t -background $C(edbg) -foreground $C(edfg) -font QcMono -wrap none \
+        -bd 0 -highlightthickness 0 -padx 8 -pady 6 -cursor arrow -insertwidth 0 \
+        -height 9 -state disabled]
+    $pv tag configure muted -foreground $C(gutfg)
+    $pv tag configure cur -background [blend $C(edfg) $C(edbg) 0.06]
+    $pv tag configure old -background [blend #c0504d $C(edbg) 0.45]
+    $pv tag configure new -background [blend $C(gitadd) $C(edbg) 0.45]
+    pack $pv -fill both -expand 1
+    $top.pw add $lf -weight 3
+    $top.pw add $pf -weight 1
+    pack $top.pw -fill both -expand 1 -padx 8
+
+    bind $tv <<TreeviewSelect>> [list qc::rnPreview $top]
+    bind $tv <ButtonPress-1> [list qc::rnClick $top %x %y]
+    bind $tv <Double-1> [list qc::rnOpen $top]
+    bind $tv <space> [list qc::rnToggle $top {}]
+    bind $tv <Return> [list qc::rnApply $top]
+    bind $b.e <Return> [list qc::rnApply $top]
+    bind $b.e <KeyRelease> [list qc::rnCheck $top]
+    bind $top <Escape> [list destroy $top]
+    bind $top <Destroy> [list if {"%W" eq "$top"} [list array unset ::qc::RN $top,*]]
+
+    rnFill $top
+    wm deiconify $top
+    raise $top
+    focus $b.e
+    $b.e selection range 0 end
+    $b.e icursor end
+    return $top
+}
+
+# (Re)monta a lista de ocorrências.
+proc qc::rnFill {top} {
+    variable RN
+    variable TB
+    set tv $top.lf.tv
+    $tv delete [$tv children {}]
+    set name $RN($top,name)
+    set src {}
+    . configure -cursor watch
+    $top configure -cursor watch
+    update idletasks
+    foreach s [rnSources $RN($top,local)] {
+        lassign $s f w
+        if {$w ne ""} {
+            if {![winfo exists $w]} {continue}
+            set data [$w get 1.0 end-1c]
+            set id [edLang $w]
+        } else {
+            if {[catch {file size $f} sz] || $sz > 4000000} {continue}
+            if {[catch {readFile $f} data]} {continue}
+            if {[string first $name $data] < 0} {continue}
+            set id [langForFile $f $data]
+        }
+        set occ [rnScan $data $name [acWordRe $id]]
+        if {![llength $occ]} {continue}
+        set on [expr {$id eq $RN($top,lang)}]
+        # ordem: a aba ativa, os da mesma linguagem, os demais
+        set key [expr {$w eq $RN($top,ed) ? 0 : $on ? 1 : 2}]
+        lappend src [list $f $w $id $data [lmap o $occ {linsert $o end $on}] $key]
+    }
+    set src [lmap s [lsort -integer -index 5 $src] {lrange $s 0 4}]
+    . configure -cursor {}
+    $top configure -cursor {}
+    set RN($top,src) $src
+    set root $::qc::cfg(folder)
+    set i 0
+    set first ""
+    foreach s $src {
+        lassign $s f w id data occ
+        if {$f eq ""} {
+            set lb "Sem título"
+        } elseif {$root ne "" && [string first $root/ $f] == 0} {
+            set lb [string range $f [string length $root]+1 end]
+        } else {
+            set lb $f
+        }
+        if {$w ne "" && [$w edit modified]} {append lb "  •"}
+        if {$id ne $RN($top,lang)} {append lb "  ([lget name $id])"}
+        $tv insert {} end -id f$i -text "$lb   ([llength $occ])" -open 1
+        set lines [split $data \n]
+        set k 0
+        foreach o $occ {
+            lassign $o l c
+            set txt [string trim [string map {\t "    "} [lindex $lines $l-1]]]
+            if {[string length $txt] > 140} {set txt "[string range $txt 0 138]…"}
+            $tv insert f$i end -id o$i.$k -text [format "%5d   %s" $l $txt]
+            if {$first eq "" && ($w eq $RN($top,ed) || $w eq "")} {set first o$i.$k}
+            incr k
+        }
+        rnMarks $top $i
+        incr i
+    }
+    if {$first eq "" && $i} {set first o0.0}
+    if {$first ne ""} {
+        $tv selection set $first
+        $tv focus $first
+        $tv see $first
+    }
+    rnCheck $top
+}
+
+# Atualiza as caixas do arquivo i.
+proc qc::rnMarks {top i} {
+    variable RN
+    set tv $top.lf.tv
+    set occ [lindex $RN($top,src) $i 4]
+    set n 0
+    set k 0
+    foreach o $occ {
+        set on [lindex $o 2]
+        incr n $on
+        $tv item o$i.$k -image [expr {$on ? "qcChkOn" : "qcChkOff"}]
+        incr k
+    }
+    $tv item f$i -image [expr {$n == 0 ? "qcChkOff" : $n == [llength $occ] ? "qcChkOn" : "qcChkPart"}]
+}
+
+proc qc::rnClick {top x y} {
+    set tv $top.lf.tv
+    set it [$tv identify item $x $y]
+    if {$it eq "" || [$tv identify element $x $y] ne "image"} {return}
+    rnToggle $top $it
+}
+
+# Marca/desmarca a ocorrência ou o arquivo inteiro (it = {}: o selecionado).
+proc qc::rnToggle {top it} {
+    variable RN
+    set tv $top.lf.tv
+    if {$it eq ""} {set it [$tv focus]}
+    if {$it eq ""} {return}
+    if {[regexp {^f(\d+)$} $it -> i]} {
+        set occ [lindex $RN($top,src) $i 4]
+        set v [expr {![llength [lsearch -all -index 2 $occ 1]] ? 1 : 0}]
+        if {[llength [lsearch -all -index 2 $occ 1]] < [llength $occ]} {set v 1}
+        set occ [lmap o $occ {lreplace $o 2 2 $v}]
+        lset RN($top,src) $i 4 $occ
+    } elseif {[regexp {^o(\d+)\.(\d+)$} $it -> i k]} {
+        set v [lindex $RN($top,src) $i 4 $k 2]
+        lset RN($top,src) $i 4 $k 2 [expr {!$v}]
+    } else {
+        return
+    }
+    rnMarks $top $i
+    rnPreview $top
+    rnCheck $top
+}
+
+# Prévia da ocorrência selecionada: linhas em volta, a linha antiga e a nova.
+proc qc::rnPreview {top} {
+    variable RN
+    set tv $top.lf.tv
+    set pv $top.pf.t
+    set it [$tv focus]
+    if {[regexp {^f(\d+)$} $it -> i]} {set it o$i.0}
+    $pv configure -state normal
+    $pv delete 1.0 end
+    if {[regexp {^o(\d+)\.(\d+)$} $it -> i k]} {
+        lassign [lindex $RN($top,src) $i] f w id data occ
+        lassign [lindex $occ $k] l c on
+        set n [string length $RN($top,name)]
+        set new $RN($top,new)
+        set lines [split $data \n]
+        for {set j [expr {max(1, $l - 3)}]} {$j <= min([llength $lines], $l + 3)} {incr j} {
+            set s [string map {\t "    "} [lindex $lines $j-1]]
+            if {$j != $l} {
+                $pv insert end [format "%5d  " $j] muted "  $s\n"
+                continue
+            }
+            set raw [lindex $lines $j-1]
+            set pre [string map {\t "    "} [string range $raw 0 $c-1]]
+            set post [string map {\t "    "} [string range $raw $c+$n end]]
+            $pv insert end [format "%5d  " $j] muted "- $pre" cur \
+                [string range $raw $c [expr {$c + $n - 1}]] {cur old} "$post\n" cur
+            if {$on} {
+                $pv insert end "       " muted "+ $pre" cur $new {cur new} "$post\n" cur
+            } else {
+                $pv insert end "       " muted "  (desmarcada: fica como está)\n" muted
+            }
+        }
+    }
+    $pv configure -state disabled
+}
+
+# Valida o novo nome e atualiza a linha de informação.
+proc qc::rnCheck {top} {
+    variable RN
+    if {![winfo exists $top]} {return}
+    set new $RN($top,new)
+    set nOcc 0
+    set nFile 0
+    foreach s $RN($top,src) {
+        set m [llength [lsearch -all -index 2 [lindex $s 4] 1]]
+        incr nOcc $m
+        if {$m} {incr nFile}
+    }
+    set re [acWordRe $RN($top,lang)]
+    set ok 0
+    set fg ""
+    if {![llength $RN($top,src)]} {
+        set msg "Nenhuma ocorrência encontrada"
+    } elseif {$new eq $RN($top,name)} {
+        set msg "$nOcc ocorrência(s) marcada(s) em $nFile arquivo(s) — digite o novo nome"
+    } elseif {![regexp "^(?:$re)\$" $new] || [string match *::* $new]} {
+        set msg "\"$new\" não é um nome válido nesta linguagem"
+        set fg #c0504d
+    } else {
+        set ok [expr {$nOcc > 0}]
+        set msg "$nOcc ocorrência(s) em $nFile arquivo(s)"
+        set defs [findDefs $new]
+        if {[llength $defs]} {
+            set d [lindex $defs 0]
+            set where [file tail [lindex $d 0]]
+            append msg "   —   atenção: \"$new\" já existe ($where:[lindex $d 3])"
+            set fg #d08a2c
+        }
+    }
+    $top.info configure -text $msg -foreground $fg
+    $top.act.ok state [expr {$ok ? "!disabled" : "disabled"}]
+    rnPreview $top
+}
+
+# Duplo clique: mostra a ocorrência no editor.
+proc qc::rnOpen {top} {
+    variable RN
+    set it [$top.lf.tv focus]
+    if {![regexp {^o(\d+)\.(\d+)$} $it -> i k]} {return}
+    lassign [lindex $RN($top,src) $i] f w
+    lassign [lindex $RN($top,src) $i 4 $k] l c
+    navPush
+    if {$w ne "" && [winfo exists $w]} {
+        activateTab $w
+    } elseif {$f ne ""} {
+        openFile $f
+        if {$::qc::file ne $f} {return}
+    } else {
+        return
+    }
+    gotoLine $l $c
+    $::qc::ed tag add sel $l.$c "$l.$c + [string length $RN($top,name)] chars"
+    raise $top
+}
+
+proc qc::rnApply {top} {
+    variable RN
+    if {[$top.act.ok instate disabled]} {return}
+    set name $RN($top,name)
+    set new $RN($top,new)
+    set n [string length $name]
+    set srcs [lmap s $RN($top,src) {
+        lassign $s f w id data occ
+        list $f $w $data [lmap o $occ {
+            if {![lindex $o 2]} continue
+            list {*}[lrange $o 0 1] $n $new
+        }]
+    }]
+    destroy $top
+    lassign [occApply $srcs "$name → $new"] nOcc nFile unsaved skipped
+    set msg "Renomeado $name → $new: $nOcc ocorrência(s) em $nFile arquivo(s)"
+    if {$unsaved} {append msg ", $unsaved aba(s) por salvar"}
+    if {[llength $skipped]} {
+        append msg "   —   não alterados (mudaram nesse meio tempo): [join $skipped {, }]"
+    }
+    set ::qc::status $msg
+}
+
+# Aplica trocas em vários arquivos. srcs = {arquivo aba texto trocas}, com
+# texto = o conteúdo em que as trocas foram calculadas e troca = {linha col
+# nCaracteres novo} (novo sem quebra de linha). Abas abertas mudam no buffer
+# (um Ctrl+Z por aba, nada é salvo); os demais arquivos são gravados. Um
+# arquivo/aba que mudou desde então fica de fora. Guarda o desfazer em rnUndo.
+# Devolve {nTrocas nArquivos nAbas pulados}.
+proc qc::occApply {srcs label} {
+    variable rnUndo
+    set undo {}
+    set nOcc 0
+    set skipped {}
+    set unsaved 0
+    foreach s $srcs {
+        lassign $s f w data reps
+        if {![llength $reps]} {continue}
+        if {$w eq "" && $f ne ""} {set w [tabForFile $f]}
+        # da direita para a esquerda: as colunas das anteriores não mudam
+        set reps [lsort -decreasing -integer -index 1 $reps]
+        set out [occReplace $data $reps]
+        set lb [expr {$f eq "" ? "Sem título" : [file tail $f]}]
+        if {$w ne "" && [winfo exists $w]} {
+            if {[$w get 1.0 end-1c] ne $data} {lappend skipped $lb; continue}
+            $w edit separator
+            $w configure -autoseparators 0
+            foreach r $reps {
+                lassign $r l c n new
+                $w delete $l.$c "$l.$c + $n chars"
+                if {$new ne ""} {$w insert $l.$c $new}
+            }
+            $w configure -autoseparators 1
+            $w edit separator
+            gitSched $w 0
+            incr unsaved
+            lappend undo [list $f $w $data $out]
+        } else {
+            if {[catch {readFile $f} cur] || $cur ne $data} {lappend skipped $lb; continue}
+            if {[catch {writeFile $f $out}]} {lappend skipped $lb; continue}
+            projIndexFile $f
+            lappend undo [list $f "" $data $out]
+        }
+        incr nOcc [llength $reps]
+    }
+    if {[llength $undo]} {
+        set rnUndo [list $label $undo]
+        .mb.edit entryconfigure "Desfazer em arquivos*" -state normal \
+            -label "Desfazer em arquivos ($label)"
+    }
+    unusedSched
+    return [list $nOcc [llength $undo] $unsaved $skipped]
+}
+
+# Texto com as trocas {linha col n novo} feitas (ordenadas da direita para a
+# esquerda dentro de cada linha).
+proc qc::occReplace {data reps} {
+    set lines [split $data \n]
+    foreach r $reps {
+        lassign $r l c n new
+        set i [expr {$l - 1}]
+        lset lines $i [string replace [lindex $lines $i] $c [expr {$c + $n - 1}] $new]
+    }
+    return [join $lines \n]
+}
+
+# Volta a última renomeação/substituição nos arquivos/abas que não mudaram
+# depois dela.
+proc qc::rnUndoLast {} {
+    variable rnUndo
+    if {![llength $rnUndo]} {
+        set ::qc::status "Nenhuma renomeação/substituição para desfazer"
+        return
+    }
+    lassign $rnUndo lb items
+    set n 0
+    set skipped {}
+    foreach it $items {
+        lassign $it f w before after
+        if {$w eq "" && $f ne ""} {set w [tabForFile $f]}
+        if {$w ne "" && [winfo exists $w]} {
+            if {[$w get 1.0 end-1c] eq $after} {
+                edReplace $w $before
+                incr n
+                continue
+            }
+        } elseif {$f ne "" && ![catch {readFile $f} cur] && $cur eq $after} {
+            if {![catch {writeFile $f $before}]} {
+                projIndexFile $f
+                incr n
+                continue
+            }
+        }
+        lappend skipped [expr {$f eq "" ? "(sem título)" : [file tail $f]}]
+    }
+    set rnUndo {}
+    .mb.edit entryconfigure "Desfazer em arquivos*" -state disabled -label "Desfazer em arquivos"
+    set msg "Desfeito ($lb) em $n arquivo(s)"
+    if {[llength $skipped]} {append msg "   —   mudaram depois, ficaram: [join $skipped {, }]"}
+    set ::qc::status $msg
+    unusedSched
+}
+
+# ---------------------------------------------------------------------------
+# Ir para arquivo / símbolo (Ctrl+P, Ctrl+Shift+N, Ctrl+Alt+N)
+# ---------------------------------------------------------------------------
+# Lista que filtra enquanto se digita, com as letras na ordem ("rnap" acha
+# "rnApply.tcl"). Sem nada digitado: abas abertas e recentes. "nome:12" abre
+# na linha 12; com "/" casa o caminho inteiro; começando com "@" procura nos
+# nomes definidos (proc, def, função…) das abas e da pasta. Ordem: nome
+# igual, começo do nome, trecho seguido, letras espalhadas; abertos e
+# recentes antes; nomes e caminhos curtos antes.
+
+namespace eval qc {
+    variable FL ;# arquivos da pasta: FL(root) FL(time) FL(abs) FL(rel) FL(tail)
+    array set FL {root "" time 0 abs {} rel {} tail {}}
+    variable QO ;# janela .qo
+    array set QO {q "" rows {} cur 0 line "" after "" syms ""}
+}
+
+# Todos os arquivos da pasta aberta (inclusive ocultos; fora pastas ocultas e
+# as de acSkipDirs), guardados por 5 s.
+proc qc::projAllFiles {} {
+    variable FL
+    variable cfg
+    variable acSkipDirs
+    set root $cfg(folder)
+    if {$root eq "" || ![file isdirectory $root]} {
+        array set FL {root "" time 0 abs {} rel {} tail {}}
+        return {}
+    }
+    if {$FL(root) eq $root && [clock milliseconds] - $FL(time) < 5000} {return $FL(abs)}
+    set n [string length $root]
+    set abs {}
+    set dirs [list $root]
+    set nd 0
+    while {[llength $dirs] && [llength $abs] < 50000 && [incr nd] < 20000} {
+        set dirs [lassign $dirs d]
+        foreach p [lsort [glob -nocomplain -directory $d -types d *]] {
+            set rel [string range $p $n+1 end]
+            if {[file tail $p] ni $acSkipDirs && $rel ni $acSkipDirs} {lappend dirs $p}
+        }
+        lappend abs {*}[lsort [concat [glob -nocomplain -directory $d -types f *] \
+            [glob -nocomplain -directory $d -types {f hidden} *]]]
+    }
+    set FL(root) $root
+    set FL(time) [clock milliseconds]
+    set FL(abs) $abs
+    set FL(rel) [lmap p $abs {string range $p $n+1 end}]
+    set FL(tail) [lmap p $abs {file tail $p}]
+    return $abs
+}
+
+# Quão bem s casa a consulta q (minúsculas): {classe posições}; classe 0 =
+# igual, 1 = começo, 2 = trecho seguido, 3 = letras espalhadas, -1 = não casa.
+proc qc::fzScore {s q} {
+    set l [string tolower $s]
+    set n [string length $q]
+    set i [string first $q $l]
+    if {$i >= 0} {
+        set pos {}
+        for {set k 0} {$k < $n} {incr k} {lappend pos [expr {$i + $k}]}
+        return [list [expr {$l eq $q ? 0 : $i == 0 ? 1 : 2}] $pos]
+    }
+    set pos {}
+    set j 0
+    foreach ch [split $q ""] {
+        set j [string first $ch $l $j]
+        if {$j < 0} {return {-1 {}}}
+        lappend pos $j
+        incr j
+    }
+    return [list 3 $pos]
+}
+
+proc qc::fzRe {q} {
+    join [lmap c [split $q ""] {reQuote $c}] .*
+}
+
+proc qc::quickOpen {{prefix ""}} {
+    variable QO
+    variable C
+    set top .qo
+    set QO(syms) ""
+    if {![winfo exists $top]} {
+        toplevel $top -background $C(ui)
+        wm withdraw $top
+        wm transient $top .
+        set w 680
+        set x [expr {[winfo rootx .] + max(0, ([winfo width .] - $w) / 2)}]
+        wm geometry $top ${w}x440+$x+[expr {[winfo rooty .] + 70}]
+        set f [ttk::frame $top.f -padding 8]
+        ttk::entry $f.e -textvariable ::qc::QO(q) -font QcMono
+        ttk::label $f.h -foreground $C(gutfg) \
+            -text "nome   nome:linha   pasta/nome   @símbolo      ↑↓ Enter Esc"
+        set t [text $f.t -background $C(edbg) -foreground $C(edfg) -wrap none -bd 0 \
+            -highlightthickness 0 -padx 6 -pady 4 -cursor arrow -insertwidth 0 \
+            -spacing1 2 -spacing3 2 -state disabled -font TkDefaultFont]
+        catch {font create QcUiB {*}[font actual TkDefaultFont] -weight bold}
+        $t tag configure hit -font QcUiB -foreground [expr {[info exists C(defname)]
+            ? $C(defname) : "#ffc66d"}]
+        $t tag configure muted -foreground $C(gutfg)
+        $t tag configure cur -background $C(sel)
+        ttk::label $f.n -foreground $C(gutfg)
+        pack $f.e -fill x
+        pack $f.h -fill x -pady {2 4}
+        pack $f.n -side bottom -fill x
+        pack $t -fill both -expand 1
+        pack $f -fill both -expand 1
+        bind $f.e <KeyRelease> {
+            if {"%K" ni {Up Down Prior Next Return KP_Enter Escape}} {qc::qoSched}
+        }
+        bind $f.e <Down> {qc::qoMove 1; break}
+        bind $f.e <Up> {qc::qoMove -1; break}
+        bind $f.e <Next> {qc::qoMove 10; break}
+        bind $f.e <Prior> {qc::qoMove -10; break}
+        bind $f.e <Return> {qc::qoOpen; break}
+        bind $f.e <KP_Enter> {qc::qoOpen; break}
+        bind $top <Escape> [list destroy $top]
+        bind $t <ButtonRelease-1> {qc::qoClick %x %y}
+        bind $t <MouseWheel> {%W yview scroll [expr {-%D / 120}] units}
+        bind $top <FocusOut> {after 150 qc::qoAutoClose}
+    }
+    wm title $top [expr {$prefix eq "@" ? "Ir para símbolo" : "Ir para arquivo"}]
+    set QO(q) $prefix
+    qoUpdate
+    wm deiconify $top
+    raise $top
+    focus $top.f.e
+    $top.f.e icursor end
+    $top.f.e selection clear
+    return $top
+}
+
+# Fecha a janela quando o foco vai para outra janela do programa.
+proc qc::qoAutoClose {} {
+    set f [focus]
+    if {[winfo exists .qo] && $f ne "" && ![string match .qo* $f]} {destroy .qo}
+}
+
+proc qc::qoSched {} {
+    variable QO
+    after cancel $QO(after)
+    set QO(after) [after 40 qc::qoUpdate]
+}
+
+proc qc::qoUpdate {} {
+    variable QO
+    if {![winfo exists .qo]} {return}
+    set q [string trim $QO(q)]
+    set QO(line) ""
+    regexp {^(.*?):(\d+)$} $q -> q QO(line)
+    set q [string tolower [string map {" " ""} $q]]
+    if {[string index $q 0] eq "@"} {
+        set QO(rows) [qoSymbols [string range $q 1 end]]
+    } else {
+        set QO(rows) [qoFiles $q]
+    }
+    set QO(cur) 0
+    qoDraw
+}
+
+# Linhas: {rótulo posições detalhe alvo}; alvo = {file arquivo} ou
+# {def arquivo aba linha col}.
+proc qc::qoFiles {q} {
+    variable FL
+    variable cfg
+    variable TB
+    projAllFiles
+    set root $FL(root)
+    set n [string length $root]
+    # abertos e recentes vêm antes
+    set boost [dict create]
+    foreach w $::qc::tabs {
+        if {$TB($w,file) ne ""} {dict set boost $TB($w,file) 1}
+    }
+    foreach f $cfg(recent) {dict set boost $f 1}
+    set rel [list apply {{root n f} {
+        expr {$root ne "" && [string first $root/ $f] == 0 ? [string range $f $n+1 end] : $f}
+    }} $root $n]
+    if {$q eq ""} {
+        set out {}
+        foreach f [dict keys $boost] {
+            if {$f eq $::qc::file || ![file isfile $f]} {continue}
+            lappend out [list [file tail $f] {} [file dirname [{*}$rel $f]] [list file $f]]
+        }
+        return [lrange $out 0 99]
+    }
+    set path [expr {[string first / $q] >= 0}]
+    set list [expr {$path ? $FL(rel) : $FL(tail)}]
+    set idx [lsearch -all -regexp -nocase $list [fzRe $q]]
+    set sc {}
+    foreach i [lrange $idx 0 9999] {
+        set s [lindex $list $i]
+        lassign [fzScore $s $q] cls pos
+        if {$cls < 0} {continue}
+        set f [lindex $FL(abs) $i]
+        lappend sc [list $cls [expr {![dict exists $boost $f]}] [string length $s] \
+            [string length [lindex $FL(rel) $i]] $i $pos]
+    }
+    # arquivos abertos fora da pasta também valem
+    foreach f [dict keys $boost] {
+        if {$root ne "" && [string first $root/ $f] == 0} {continue}
+        lassign [fzScore [file tail $f] $q] cls pos
+        if {$cls >= 0 && !$path && [file isfile $f]} {
+            lappend sc [list $cls 0 [string length [file tail $f]] 999 $f $pos]
+        }
+    }
+    foreach k {3 2 1 0} {set sc [lsort -integer -index $k $sc]}
+    set out {}
+    foreach e [lrange $sc 0 99] {
+        lassign $e - - - - i pos
+        if {[string is integer -strict $i]} {
+            set f [lindex $FL(abs) $i]
+            set r [lindex $FL(rel) $i]
+        } else {
+            set f $i
+            set r $f
+        }
+        if {$path} {
+            lappend out [list $r $pos "" [list file $f]]
+        } else {
+            set d [file dirname $r]
+            lappend out [list [file tail $f] $pos [expr {$d eq "." ? "" : $d}] [list file $f]]
+        }
+    }
+    return $out
+}
+
+# Definições das abas (lidas agora) e da pasta (índice DX), guardadas
+# enquanto a janela está aberta: {nome arquivo aba linha col}.
+proc qc::qoSymList {} {
+    variable QO
+    variable DX
+    variable TB
+    if {$QO(syms) ne ""} {return $QO(syms)}
+    set out {}
+    set seen [dict create]
+    foreach w $::qc::tabs {
+        set f $TB($w,file)
+        if {$f ne ""} {dict set seen $f 1}
+        foreach d [defsIn [$w get 1.0 end-1c] [edLang $w]] {
+            lassign $d name l c
+            lappend out [list $name $f $w $l $c]
+        }
+    }
+    foreach f [array names DX] {
+        if {[dict exists $seen $f]} {continue}
+        foreach d $DX($f) {
+            lassign $d name l c
+            lappend out [list $name $f "" $l $c]
+        }
+    }
+    set QO(syms) $out
+    return $out
+}
+
+proc qc::qoSymbols {q} {
+    variable cfg
+    set root $cfg(folder)
+    set all [qoSymList]
+    if {$q eq ""} {
+        # sem consulta: as do arquivo atual, em ordem
+        set sc {}
+        foreach s $all {
+            if {[lindex $s 2] eq $::qc::ed} {lappend sc [list 0 0 [lindex $s 3] 0 $s {}]}
+        }
+    } else {
+        set re [fzRe $q]
+        set sc {}
+        foreach s $all {
+            set name [defKey [lindex $s 0]]
+            if {![regexp -nocase -- $re $name]} {continue}
+            lassign [fzScore $name $q] cls pos
+            set off [expr {[string length [lindex $s 0]] - [string length $name]}]
+            lappend sc [list $cls [expr {[lindex $s 2] ne $::qc::ed}] \
+                [string length $name] 0 $s [lmap p $pos {expr {$p + $off}}]]
+        }
+        foreach k {2 1 0} {set sc [lsort -integer -index $k $sc]}
+    }
+    set out {}
+    foreach e [lrange $sc 0 99] {
+        lassign $e - - - - s pos
+        lassign $s name f w l c
+        if {$f eq ""} {
+            set where "Sem título:$l"
+        } elseif {$root ne "" && [string first $root/ $f] == 0} {
+            set where [string range $f [string length $root]+1 end]:$l
+        } else {
+            set where [file tail $f]:$l
+        }
+        lappend out [list $name $pos $where [list def $f $w $l $c]]
+    }
+    return $out
+}
+
+proc qc::qoDraw {} {
+    variable QO
+    set t .qo.f.t
+    $t configure -state normal
+    $t delete 1.0 end
+    foreach r $QO(rows) {
+        lassign $r lb pos det
+        set prev -2
+        set seg ""
+        set chars [split $lb ""]
+        set hits [lsort -integer -unique $pos]
+        set i 0
+        foreach ch $chars {
+            set h [expr {$i in $hits}]
+            if {$i > 0 && $h != $prev} {
+                $t insert end $seg [expr {$prev ? "hit" : ""}]
+                set seg ""
+            }
+            append seg $ch
+            set prev $h
+            incr i
+        }
+        if {$seg ne ""} {$t insert end $seg [expr {$prev == 1 ? "hit" : ""}]}
+        if {$det ne ""} {$t insert end "    $det" muted}
+        $t insert end \n
+    }
+    $t configure -state disabled
+    set n [llength $QO(rows)]
+    .qo.f.n configure -text [expr {$n == 0 ? "Nada encontrado"
+        : $n >= 100 ? "100+ resultados" : "$n resultado(s)"}]
+    qoMove 0
+}
+
+proc qc::qoMove {d} {
+    variable QO
+    set n [llength $QO(rows)]
+    set t .qo.f.t
+    $t tag remove cur 1.0 end
+    if {!$n} {return}
+    set QO(cur) [expr {max(0, min($n - 1, $QO(cur) + $d))}]
+    set l [expr {$QO(cur) + 1}]
+    $t tag add cur $l.0 $l.0+1l
+    $t see $l.0
+}
+
+proc qc::qoClick {x y} {
+    variable QO
+    set l [lindex [split [.qo.f.t index @$x,$y] .] 0]
+    if {$l < 1 || $l > [llength $QO(rows)]} {return}
+    set QO(cur) [expr {$l - 1}]
+    qoOpen
+}
+
+proc qc::qoOpen {} {
+    variable QO
+    set r [lindex $QO(rows) $QO(cur)]
+    if {![llength $r]} {return}
+    set line $QO(line)
+    destroy .qo
+    lassign [lindex $r 3] kind f w l c
+    navPush
+    if {$kind eq "def"} {
+        if {$w ne "" && [winfo exists $w]} {activateTab $w} else {
+            openFile $f
+            if {$::qc::file ne $f} {return}
+        }
+        gotoLine $l $c
+        return
+    }
+    openFile $f
+    if {$::qc::file ne $f} {return}
+    if {$line ne ""} {gotoLine $line}
+    focus $::qc::ed
+}
+
+# ---------------------------------------------------------------------------
+# Procurar (e substituir) em arquivos (Ctrl+Alt+F)
+# ---------------------------------------------------------------------------
+# Procura nas abas abertas e em todos os arquivos de texto da pasta (até
+# 4 MB; binários ficam de fora), em segundo plano, em pedaços de ~15 ms; a
+# lista vai enchendo enquanto procura. "Arquivos" filtra pelos nomes
+# (ex.: "*.tcl *.md", "!*.min.js" exclui). Com "Substituir por" marcado, cada
+# ocorrência/arquivo ganha uma caixa e "Substituir marcados" troca só essas
+# (como a renomeação: abas no buffer, os outros no disco; Editar > Desfazer
+# em arquivos volta). Com regex, a troca aceita & e \1…\9.
+#   FF(src) = {arquivo aba texto ocorrências}, ocorrência = {linha col n marcada}
+
+namespace eval qc {
+    variable FF
+    array set FF {pat "" rep "" case 0 word 0 regex 0 mask "" replace 0 after ""
+        gen 0 src {} queue {} hits 0 re "" opts {} sregex 0 done 1 nfiles 0 step 1}
+    variable ffMaxHits 5000
+    variable ffBinExt {.png .jpg .jpeg .gif .bmp .ico .webp .pdf .zip .gz .tgz .xz .bz2
+        .7z .rar .jar .war .class .so .o .a .dll .exe .bin .woff .woff2 .ttf .otf .mp3
+        .mp4 .wav .ogg .avi .mov .db .sqlite .pyc}
+}
+
+proc qc::findInFiles {} {
+    variable FF
+    variable C
+    variable ed
+    set top .ff
+    # texto selecionado (uma linha) ou a palavra do cursor
+    set pre ""
+    if {[llength [$ed tag ranges sel]]} {
+        set s [$ed get sel.first sel.last]
+        if {[string first \n $s] < 0} {set pre $s}
+    } else {
+        set wd [wordAt insert 1]
+        if {[llength $wd]} {set pre [lindex $wd 0]}
+    }
+    if {$pre ne ""} {
+        set FF(pat) $pre
+        if {$FF(regex)} {set FF(pat) [reQuote $pre]}
+    }
+    if {[winfo exists $top]} {
+        wm deiconify $top
+        raise $top
+        focus $top.b.e
+        $top.b.e selection range 0 end
+        ffRun
+        return $top
+    }
+    rnImages
+    toplevel $top -background $C(ui)
+    wm withdraw $top
+    wm title $top "Procurar em arquivos  —  qconsole"
+    wm geometry $top 1000x680+[expr {[winfo rootx .] + 60}]+[expr {[winfo rooty .] + 40}]
+    wm minsize $top 520 320
+
+    set b [ttk::frame $top.b -padding {8 8 8 2}]
+    ttk::label $b.l -text "Procurar:" -width 15
+    ttk::entry $b.e -textvariable ::qc::FF(pat) -font QcMono
+    foreach {k lb} {case Aa word Palavra regex .*} {
+        ttk::checkbutton $b.$k -text $lb -variable ::qc::FF($k) -command qc::ffSched \
+            -takefocus 0
+    }
+    pack $b.l -side left
+    pack $b.e -side left -fill x -expand 1 -padx {0 6}
+    pack $b.case $b.word $b.regex -side left -padx {4 0}
+    set r [ttk::frame $top.r -padding {8 2 8 2}]
+    ttk::checkbutton $r.on -text "Substituir por:" -width 14 -variable ::qc::FF(replace) \
+        -command qc::ffMode -takefocus 0
+    ttk::entry $r.e -textvariable ::qc::FF(rep) -font QcMono
+    ttk::label $r.ml -text "Arquivos:"
+    ttk::entry $r.m -textvariable ::qc::FF(mask) -width 18
+    pack $r.on -side left
+    pack $r.e -side left -fill x -expand 1 -padx {0 6}
+    pack $r.ml -side left -padx {4 4}
+    pack $r.m -side left
+    ttk::label $top.info -padding {8 2 8 4}
+    pack $b $r $top.info -side top -fill x
+
+    set bb [ttk::frame $top.act -padding {8 4 8 8}]
+    ttk::label $bb.h -foreground $C(gutfg) \
+        -text "Clique: mostra embaixo, onde dá para editar e salvar (Ctrl+S)   Enter/duplo clique: abre na aba"
+    ttk::button $bb.close -text "Fechar" -command qc::ffClose
+    ttk::button $bb.ok -text "Substituir marcados" -command qc::ffApply
+    pack $bb.h -side left
+    pack $bb.close $bb.ok -side right -padx {4 0}
+    pack $bb -side bottom -fill x
+
+    ttk::panedwindow $top.pw -orient vertical
+    set lf [ttk::frame $top.lf]
+    set tv [ttk::treeview $lf.tv -show tree -selectmode browse \
+        -yscrollcommand [list $lf.sy set]]
+    ttk::scrollbar $lf.sy -orient vertical -command [list $tv yview]
+    grid $tv $lf.sy -sticky nsew
+    grid columnconfigure $lf 0 -weight 1
+    grid rowconfigure $lf 0 -weight 1
+    # embaixo: o arquivo num editor de verdade (pf.eN, ver ffPvShow) ou, no
+    # modo substituir, a prévia antes/depois (pf.t)
+    set pf [ttk::frame $top.pf]
+    set pv [text $pf.t -background $C(edbg) -foreground $C(edfg) -font QcMono -wrap none \
+        -bd 0 -highlightthickness 0 -padx 8 -pady 6 -cursor arrow -insertwidth 0 \
+        -height 9 -state disabled]
+    $pv tag configure muted -foreground $C(gutfg)
+    $pv tag configure cur -background [blend $C(edfg) $C(edbg) 0.06]
+    $pv tag configure old -background [blend #c0504d $C(edbg) 0.45]
+    $pv tag configure hit -background [blend #d0a020 $C(edbg) 0.40]
+    $pv tag configure new -background [blend $C(gitadd) $C(edbg) 0.45]
+    ttk::frame $pf.head -style Head.TFrame
+    ttk::label $pf.head.l -style Head.TLabel -anchor w
+    ttk::button $pf.head.o -text "Abrir na aba" -style Head.TButton -takefocus 0 \
+        -command qc::ffOpen
+    pack $pf.head.o -side right
+    pack $pf.head.l -side left -fill x -expand 1 -padx {6 0}
+    ttk::label $pf.msg -anchor center -foreground $C(gutfg) -background $C(edbg)
+    $top.pw add $lf -weight 2
+    $top.pw add $pf -weight 3
+    pack $top.pw -fill both -expand 1 -padx 8
+    array set FF {pvOwn 0 pvAfter "" pvShown 0 pvFiller ""}
+    ffPvMode msg
+
+    bind $b.e <KeyRelease> {if {"%K" ni {Return KP_Enter Escape Down}} {qc::ffSched}}
+    bind $b.e <Return> {qc::ffRun; break}
+    bind $b.e <Down> [list focus $tv]
+    bind $r.m <KeyRelease> {if {"%K" ni {Return KP_Enter Escape}} {qc::ffSched}}
+    bind $r.m <Return> {qc::ffRun; break}
+    bind $r.e <KeyRelease> {qc::ffPreview}
+    bind $tv <<TreeviewSelect>> qc::ffPreview
+    bind $tv <ButtonPress-1> {qc::ffClick %x %y}
+    bind $tv <Double-1> qc::ffOpen
+    bind $tv <Return> qc::ffOpen
+    bind $tv <space> {qc::ffToggle {}}
+    # atalhos globais (Ctrl+S…) também nesta janela; Esc no editor de baixo
+    # é dele (fecha a busca da aba, o autocompletar…)
+    foreach {seq cmd} $::qc::globalKeys {catch {bind $top $seq $cmd}}
+    bind $top <Escape> {if {![string match .ff.pf.e* [focus]]} {qc::ffClose}}
+    wm protocol $top WM_DELETE_WINDOW qc::ffClose
+    bind $top <Destroy> {if {"%W" eq ".ff"} {incr ::qc::FF(gen); set ::qc::FF(src) {}}}
+
+    ffMode
+    wm deiconify $top
+    raise $top
+    focus $b.e
+    $b.e selection range 0 end
+    $b.e icursor end
+    ffRun
+    return $top
+}
+
+proc qc::ffMode {} {
+    variable FF
+    set top .ff
+    if {$FF(replace)} {
+        ffPvRelease
+        $top.r.e state !disabled
+        pack $top.act.ok -side right -padx {4 0} -before $top.act.close
+    } else {
+        $top.r.e state disabled
+        pack forget $top.act.ok
+    }
+    set tv $top.lf.tv
+    set i 0
+    foreach s $FF(src) {
+        ffMarks $i
+        incr i
+    }
+    ffInfo
+    ffPreview
+}
+
+proc qc::ffSched {} {
+    variable FF
+    after cancel $FF(after)
+    set FF(after) [after 300 qc::ffRun]
+}
+
+# Começa a busca (cancelando a anterior).
+proc qc::ffRun {} {
+    variable FF
+    variable cfg
+    variable TB
+    after cancel $FF(after)
+    set gen [incr FF(gen)]
+    set top .ff
+    if {![winfo exists $top]} {return}
+    set tv $top.lf.tv
+    $tv delete [$tv children {}]
+    set FF(src) {}
+    set FF(hits) 0
+    set FF(queue) {}
+    set FF(done) 1
+    if {$FF(pat) eq ""} {ffInfo; ffPreview; return}
+    set p [expr {$FF(regex) ? $FF(pat) : [reQuote $FF(pat)]}]
+    if {$FF(word)} {set p "\\y(?:$p)\\y"}
+    set FF(opts) [expr {$FF(case) ? {} : {-nocase}}]
+    if {[catch {regexp {*}$FF(opts) -- $p ""} err]} {
+        $top.info configure -text "Regex inválida: $err" -foreground #c0504d
+        ffPreview
+        return
+    }
+    set FF(re) $p
+    set FF(step) [expr {[lindex [regexp -about $p] 0] + 1}]
+    set FF(sregex) $FF(regex)
+    # máscara: padrões separados por espaço/vírgula; "!" exclui
+    set inc {}
+    set exc {}
+    foreach m [split [string map {, " "} $FF(mask)] " "] {
+        if {$m eq ""} {continue}
+        if {[string index $m 0] eq "!"} {lappend exc [string range $m 1 end]} else {lappend inc $m}
+    }
+    set root $cfg(folder)
+    set seen [dict create]
+    set q {}
+    foreach w $::qc::tabs {
+        set f $TB($w,file)
+        if {$w ne $::qc::ed && $root ne "" && ($f eq "" || [string first $root/ $f] != 0)} {
+            continue
+        }
+        if {$f ne ""} {dict set seen $f 1}
+        if {[ffMaskOk [expr {$f eq "" ? "" : [file tail $f]}] $inc $exc]} {lappend q [list $f $w]}
+    }
+    foreach f [projAllFiles] {
+        if {![dict exists $seen $f] && [ffMaskOk [file tail $f] $inc $exc]} {lappend q [list $f ""]}
+    }
+    set FF(queue) $q
+    set FF(done) 0
+    set FF(nfiles) [llength $q]
+    $top.info configure -text "Procurando…" -foreground ""
+    # tclint-disable-next-line command-args
+    set FF(after) [after 0 [list qc::ffStep $gen]]
+}
+
+proc qc::ffMaskOk {tail inc exc} {
+    foreach m $exc {if {[string match -nocase $m $tail]} {return 0}}
+    if {![llength $inc]} {return 1}
+    if {$tail eq ""} {return 0}
+    foreach m $inc {if {[string match -nocase $m $tail]} {return 1}}
+    return 0
+}
+
+# Um pedaço da busca (~15 ms); reagenda a si mesmo até terminar.
+proc qc::ffStep {gen} {
+    variable FF
+    variable ffMaxHits
+    variable ffBinExt
+    if {$gen != $FF(gen) || ![winfo exists .ff]} {return}
+    set t0 [clock milliseconds]
+    while {[llength $FF(queue)] && [clock milliseconds] - $t0 < 15} {
+        if {$FF(hits) >= $ffMaxHits} {set FF(queue) {}; break}
+        set FF(queue) [lassign $FF(queue) item]
+        lassign $item f w
+        if {$w ne ""} {
+            if {![winfo exists $w]} {continue}
+            set data [$w get 1.0 end-1c]
+        } else {
+            if {[string tolower [file extension $f]] in $ffBinExt} {continue}
+            if {[catch {file size $f} sz] || $sz > 4000000} {continue}
+            if {[catch {readFile $f} data]} {continue}
+            if {[string first \0 [string range $data 0 8000]] >= 0} {continue}
+        }
+        if {![regexp {*}$FF(opts) -- $FF(re) $data]} {continue}
+        set occ {}
+        set ln 0
+        foreach line [split $data \n] {
+            incr ln
+            # com grupos na regex, -inline traz também os intervalos deles
+            set all [regexp {*}$FF(opts) -all -inline -indices -- $FF(re) $line]
+            for {set i 0} {$i < [llength $all]} {incr i $FF(step)} {
+                lassign [lindex $all $i] a z
+                if {$z < $a} {continue}
+                lappend occ [list $ln $a [expr {$z - $a + 1}] 1]
+            }
+        }
+        if {![llength $occ]} {continue}
+        lappend FF(src) [list $f $w $data $occ]
+        incr FF(hits) [llength $occ]
+        ffAddFile [expr {[llength $FF(src)] - 1}]
+    }
+    if {[llength $FF(queue)]} {
+        # tclint-disable-next-line command-args
+        set FF(after) [after 1 [list qc::ffStep $gen]]
+    } else {
+        set FF(done) 1
+    }
+    ffInfo
+    set tv .ff.lf.tv
+    if {[$tv focus] eq "" && [llength $FF(src)]} {
+        $tv focus o0.0
+        $tv selection set o0.0
+    }
+}
+
+# Põe o arquivo i da busca na lista.
+proc qc::ffAddFile {i} {
+    variable FF
+    variable cfg
+    set tv .ff.lf.tv
+    lassign [lindex $FF(src) $i] f w data occ
+    set root $cfg(folder)
+    if {$f eq ""} {
+        set lb "Sem título"
+    } elseif {$root ne "" && [string first $root/ $f] == 0} {
+        set lb [string range $f [string length $root]+1 end]
+    } else {
+        set lb $f
+    }
+    if {$w ne "" && [$w edit modified]} {append lb "  •"}
+    $tv insert {} end -id f$i -text "$lb   ([llength $occ])" -open 1
+    set lines [split $data \n]
+    set k 0
+    foreach o $occ {
+        lassign $o l c n
+        set raw [lindex $lines $l-1]
+        # linhas compridas: um trecho em volta do casamento
+        if {[string length $raw] > 160} {
+            set a [expr {max(0, $c - 60)}]
+            set raw "[expr {$a ? "…" : ""}][string range $raw $a [expr {$a + 159}]]…"
+        }
+        $tv insert f$i end -id o$i.$k -text [format "%5d   %s" $l \
+            [string trim [string map {\t "    "} $raw]]]
+        incr k
+    }
+    ffMarks $i
+}
+
+# Caixas do arquivo i (só no modo substituir).
+proc qc::ffMarks {i} {
+    variable FF
+    set tv .ff.lf.tv
+    set occ [lindex $FF(src) $i 3]
+    set n 0
+    set k 0
+    foreach o $occ {
+        set on [lindex $o 3]
+        incr n $on
+        $tv item o$i.$k -image [expr {!$FF(replace) ? "" : $on ? "qcChkOn" : "qcChkOff"}]
+        incr k
+    }
+    $tv item f$i -image [expr {!$FF(replace) ? ""
+        : $n == 0 ? "qcChkOff" : $n == [llength $occ] ? "qcChkOn" : "qcChkPart"}]
+}
+
+proc qc::ffInfo {} {
+    variable FF
+    variable ffMaxHits
+    set top .ff
+    if {![winfo exists $top]} {return}
+    if {$FF(pat) eq ""} {
+        $top.info configure -text "Digite o que procurar" -foreground ""
+        $top.act.ok state disabled
+        return
+    }
+    set nf [llength $FF(src)]
+    set marked 0
+    foreach s $FF(src) {incr marked [llength [lsearch -all -index 3 [lindex $s 3] 1]]}
+    set msg "$FF(hits) ocorrência(s) em $nf arquivo(s)"
+    if {!$FF(done)} {
+        append msg "   —   procurando… ([expr {$FF(nfiles) - [llength $FF(queue)]}]/$FF(nfiles))"
+    } elseif {$FF(hits) >= $ffMaxHits} {
+        append msg "   —   parou em $ffMaxHits; refine a busca"
+    }
+    if {$FF(replace)} {append msg "   —   $marked marcada(s)"}
+    $top.info configure -text $msg -foreground ""
+    $top.act.ok state [expr {$FF(done) && $marked ? "!disabled" : "disabled"}]
+}
+
+proc qc::ffClick {x y} {
+    variable FF
+    if {!$FF(replace)} {return}
+    set tv .ff.lf.tv
+    set it [$tv identify item $x $y]
+    if {$it eq "" || [$tv identify element $x $y] ne "image"} {return}
+    ffToggle $it
+}
+
+proc qc::ffToggle {it} {
+    variable FF
+    if {!$FF(replace)} {return}
+    set tv .ff.lf.tv
+    if {$it eq ""} {set it [$tv focus]}
+    if {[regexp {^f(\d+)$} $it -> i]} {
+        set occ [lindex $FF(src) $i 3]
+        set v [expr {[llength [lsearch -all -index 3 $occ 1]] < [llength $occ]}]
+        lset FF(src) $i 3 [lmap o $occ {lreplace $o 3 3 $v}]
+    } elseif {[regexp {^o(\d+)\.(\d+)$} $it -> i k]} {
+        lset FF(src) $i 3 $k 3 [expr {![lindex $FF(src) $i 3 $k 3]}]
+    } else {
+        return
+    }
+    ffMarks $i
+    ffInfo
+    ffPreview
+}
+
+# Texto que substitui o casamento m.
+proc qc::ffRepFor {m} {
+    variable FF
+    if {!$FF(sregex)} {return $FF(rep)}
+    if {[catch {regsub {*}$FF(opts) -- $FF(re) $m $FF(rep)} r]} {return $FF(rep)}
+    return $r
+}
+
+proc qc::ffPreview {} {
+    variable FF
+    set top .ff
+    if {![winfo exists $top]} {return}
+    set tv $top.lf.tv
+    set pv $top.pf.t
+    if {!$FF(replace)} {
+        after cancel $FF(pvAfter)
+        set FF(pvAfter) [after 60 qc::ffPvShow]
+        return
+    }
+    ffPvMode text
+    set it [$tv focus]
+    if {[regexp {^f(\d+)$} $it -> i]} {set it o$i.0}
+    $pv configure -state normal
+    $pv delete 1.0 end
+    if {[regexp {^o(\d+)\.(\d+)$} $it -> i k] && $i < [llength $FF(src)]} {
+        lassign [lindex $FF(src) $i] f w data occ
+        lassign [lindex $occ $k] l c n on
+        set lines [split $data \n]
+        for {set j [expr {max(1, $l - 3)}]} {$j <= min([llength $lines], $l + 3)} {incr j} {
+            set raw [lindex $lines $j-1]
+            set ln [format "%5d  " $j]
+            if {$j != $l} {
+                $pv insert end $ln muted "  [string map {\t "    "} $raw]\n"
+                continue
+            }
+            set pre [string map {\t "    "} [string range $raw 0 $c-1]]
+            set m [string range $raw $c [expr {$c + $n - 1}]]
+            set post [string map {\t "    "} [string range $raw $c+$n end]]
+            if {$FF(replace) && $on} {
+                $pv insert end $ln muted "- $pre" cur $m {cur old} "$post\n" cur
+                $pv insert end "       " muted "+ $pre" cur [ffRepFor $m] {cur new} "$post\n" cur
+            } else {
+                $pv insert end $ln muted "  $pre" cur $m {cur hit} "$post\n" cur
+                if {$FF(replace)} {
+                    $pv insert end "       " muted "  (desmarcada: fica como está)\n" muted
+                }
+            }
+        }
+    }
+    $pv configure -state disabled
+}
+
+# Enter/duplo clique: abre a ocorrência na barra de abas (a janela continua
+# aberta). Se o arquivo está na prévia, a aba dela vai para a barra.
+proc qc::ffOpen {} {
+    variable FF
+    set tv .ff.lf.tv
+    set it [$tv focus]
+    if {[regexp {^f(\d+)$} $it -> i]} {set it o$i.0}
+    if {![regexp {^o(\d+)\.(\d+)$} $it -> i k]} {return}
+    lassign [lindex $FF(src) $i] f w
+    lassign [lindex $FF(src) $i 3 $k] l c n
+    set w [edResolve $w]
+    set e [ffPvEd]
+    navPush
+    if {$e ne "" && ($e eq $w || ($f ne "" && $::qc::TB($e,file) eq [file normalize $f]))} {
+        dock $e
+    } elseif {$w ne "" && [winfo exists $w]} {
+        activateTab $w
+    } elseif {$f ne ""} {
+        openFile $f
+        if {$::qc::file ne [file normalize $f]} {return}
+    } else {
+        return
+    }
+    gotoLine $l $c
+    $::qc::ed tag add sel $l.$c "$l.$c + $n chars"
+}
+
+# --- prévia editável ---------------------------------------------------------
+# O resultado selecionado aparece embaixo num editor de verdade (.ff.pf.eN,
+# montado por hostBuild como o da divisão): destaque, Ctrl+S, desfazer.
+# Arquivo já aberto numa aba da barra: a própria aba é emprestada (mesmo
+# conteúdo e desfazer) e volta para a barra quando a prévia muda de arquivo.
+# Arquivo fechado: abre numa aba só da prévia (FF(pvOwn)), que some ao mudar
+# de arquivo — ou vai para a barra, se foi alterada e não salva. A troca de
+# arquivo não tira o foco da lista (activateTab quiet).
+
+proc qc::ffPvEd {} {
+    variable FF
+    expr {[info exists FF(pvHost)] && [winfo exists $FF(pvHost).t] ? "$FF(pvHost).t" : ""}
+}
+
+# O que aparece embaixo: text (prévia do substituir), ed (editor) ou msg.
+proc qc::ffPvMode {mode {msg ""}} {
+    set pf .ff.pf
+    if {![winfo exists $pf]} {return}
+    set e [ffPvEd]
+    set h [expr {$e eq "" ? "" : [winfo parent $e]}]
+    foreach w [list $pf.t $pf.head $h $pf.msg] {
+        if {$w ne "" && [winfo exists $w]} {pack forget $w}
+    }
+    switch $mode {
+        text {pack $pf.t -fill both -expand 1}
+        ed {
+            pack $pf.head -side top -fill x
+            pack $h -side top -fill both -expand 1
+        }
+        default {
+            $pf.msg configure -text [expr {$msg ne "" ? $msg
+                : "Selecione um resultado para vê-lo (e editá-lo) aqui"}]
+            pack $pf.msg -fill both -expand 1
+        }
+    }
+}
+
+proc qc::ffPvShow {} {
+    variable FF
+    variable TB
+    set tv .ff.lf.tv
+    if {![winfo exists $tv] || $FF(replace)} {return}
+    set it [$tv focus]
+    if {[regexp {^f(\d+)$} $it -> i]} {set it o$i.0}
+    if {![regexp {^o(\d+)\.(\d+)$} $it -> i k] || $i >= [llength $FF(src)]} {
+        ffPvRelease
+        ffPvMode msg
+        return
+    }
+    lassign [lindex $FF(src) $i] f w
+    lassign [lindex $FF(src) $i 3 $k] l c n
+    if {$f ne ""} {set f [file normalize $f]}
+    set w [edResolve $w]
+    set e [ffPvEd]
+    # arquivo: compara pelo caminho; aba sem título: pela aba
+    if {$e eq "" || ($f ne "" ? $TB($e,file) ne $f : $e ne $w)} {
+        ffPvRelease
+        set e [ffPvLoad $f $w]
+        if {$e eq ""} {return}
+    }
+    # a ocorrência selecionada, a um terço da altura
+    $e tag remove sel 1.0 end
+    $e mark set insert $l.$c
+    $e tag add sel $l.$c "$l.$c + $n chars"
+    $e see $l.$c
+    set vis [expr {max(1, [winfo height $e] / max(1, [font metrics QcMono -linespace]))}]
+    $e yview [expr {max(1, $l - $vis / 3)}].0
+    if {$e eq $::qc::ed} {updateCursor}
+}
+
+# Põe o arquivo f (ou a aba w) na prévia; devolve o editor ("" se não deu).
+proc qc::ffPvLoad {f w} {
+    variable FF
+    if {$w eq "" || ![winfo exists $w]} {set w [tabForFile $f]}
+    # nome novo a cada vez: o caminho antigo continua apontando (moved) para
+    # onde a aba foi depois
+    set h .ff.pf.e[incr ::qc::tabSeq]
+    if {$w ne ""} {
+        if {[winfo parent $w] ne ".pw.ed"} {
+            ffPvMode msg "[file tail $f] está aberto em outra janela (Enter leva até lá)"
+            return ""
+        }
+        # a aba exibida na janela principal sai: lá fica a vizinha (ou uma
+        # vazia, que some quando a aba voltar)
+        set FF(pvShown) [expr {$w eq $::qc::dockCur}]
+        set FF(pvFiller) ""
+        if {$FF(pvShown)} {
+            set docked [dockedTabs]
+            set j [lsearch -exact $docked $w]
+            set docked [lreplace $docked $j $j]
+            if {![llength $docked]} {
+                set FF(pvFiller) [newEditor]
+                lappend docked $FF(pvFiller)
+            }
+            activateTab [lindex $docked [expr {min($j, [llength $docked] - 1)}]] 1
+        }
+        set own 0
+    } else {
+        if {$f eq "" || [catch {readFile $f} data]} {
+            ffPvMode msg "Não foi possível ler [file tail $f]"
+            return ""
+        }
+        if {[string index $data end] eq "\n"} {set data [string range $data 0 end-1]}
+        set w [newEditor]
+        set own 1
+        set FF(pvShown) 0
+        set FF(pvFiller) ""
+    }
+    if {$w eq $::qc::ed} {activateTab $::qc::dockCur 1}
+    hostBuild $h $w
+    set e $h.t
+    set FF(pvHost) $h
+    set FF(pvOwn) $own
+    ffPvMode ed
+    activateTab $e 1
+    if {$own} {
+        set ::qc::file $f
+        set id [langForFile $f $data]
+        if {$id ne "" && $id ne $::qc::lang} {setLang $id}
+        setContent $data
+        set ::qc::TB($e,sig) [fileSig $f]
+        gitRefresh $e
+    }
+    floatTitle $e
+    drawTabs
+    return $e
+}
+
+# Tira o editor da prévia: a aba emprestada (ou a da prévia, se foi
+# alterada) volta para a barra; a da prévia sem alterações fecha.
+proc qc::ffPvRelease {} {
+    variable FF
+    variable TB
+    set e [ffPvEd]
+    if {$e eq ""} {return}
+    set wasEd [expr {$e eq $::qc::ed}]
+    if {$FF(pvOwn) && ![$e edit modified]} {
+        set i [lsearch -exact $::qc::tabs $e]
+        set ::qc::tabs [lreplace $::qc::tabs $i $i]
+        edDrop $e
+        destroy [winfo parent $e]
+        catch {interp alias {} $e {}}
+        array unset TB $e,*
+    } else {
+        if {$FF(pvOwn)} {
+            set ::qc::status "[file tail $TB($e,file)]: alterações não salvas ficaram numa aba"
+        }
+        set n .pw.ed.t[incr ::qc::tabSeq]
+        edCreate $n $e
+        retarget $e $n
+        edDrop $e
+        destroy [winfo parent $e]
+        catch {interp alias {} $e {}}
+        # a aba emprestada era a exibida: volta a ser
+        if {!$FF(pvOwn) && $FF(pvShown)} {
+            activateTab $n 1
+            set fl $FF(pvFiller)
+            if {
+                $fl ne "" && [winfo exists $fl] && ![$fl edit modified]
+                && [$fl compare end-1c == 1.0]
+            } {
+                closeTab $fl
+            }
+        }
+    }
+    set FF(pvOwn) 0
+    set FF(pvShown) 0
+    set FF(pvFiller) ""
+    if {$wasEd || $::qc::ed eq ""} {activateTab $::qc::dockCur 1}
+    drawTabs
+}
+
+proc qc::ffClose {} {
+    if {![winfo exists .ff]} {return}
+    after cancel $::qc::FF(pvAfter)
+    set act [expr {[ffPvEd] eq $::qc::ed}]
+    ffPvRelease
+    destroy .ff
+    if {$act && [winfo exists $::qc::ed]} {activateTab $::qc::ed}
+}
+
+proc qc::ffApply {} {
+    variable FF
+    set top .ff
+    if {!$FF(replace) || [$top.act.ok instate disabled]} {return}
+    set srcs {}
+    set n 0
+    foreach s $FF(src) {
+        lassign $s f w data occ
+        set lines [split $data \n]
+        set reps {}
+        foreach o $occ {
+            lassign $o l c len on
+            if {!$on} {continue}
+            set m [string range [lindex $lines $l-1] $c [expr {$c + $len - 1}]]
+            set new [ffRepFor $m]
+            if {[string first \n $new] >= 0} {continue}
+            lappend reps [list $l $c $len $new]
+        }
+        if {[llength $reps]} {
+            lappend srcs [list $f $w $data $reps]
+            incr n [llength $reps]
+        }
+    }
+    if {!$n} {return}
+    set ok [tk_messageBox -parent $top -icon question -type yesno -title "Substituir" \
+        -message "Substituir $n ocorrência(s) em [llength $srcs] arquivo(s)?" \
+        -detail "Abas abertas mudam sem salvar; os demais arquivos são gravados.\
+            Editar > Desfazer em arquivos volta tudo."]
+    if {$ok ne "yes"} {return}
+    set lb "\"[string range $FF(pat) 0 20]\" → \"[string range $FF(rep) 0 20]\""
+    lassign [occApply $srcs $lb] nOcc nFile unsaved skipped
+    set msg "Substituídas $nOcc ocorrência(s) em $nFile arquivo(s)"
+    if {$unsaved} {append msg ", $unsaved aba(s) por salvar"}
+    if {[llength $skipped]} {append msg "   —   não alterados (mudaram): [join $skipped {, }]"}
+    set ::qc::status $msg
+    ffRun
+}
+
+# ---------------------------------------------------------------------------
 
 proc qc::addRecent {path} {
     variable cfg
@@ -8748,6 +10361,8 @@ proc qc::quit {} {
             if {![confirmDiscard]} {return}
         }
     }
+    # a prévia da busca devolve a aba emprestada (ou fecha a dela)
+    if {[winfo exists .ff]} {ffClose}
     # abas reabertas na próxima vez
     set cfg(tabs) {}
     foreach w $::qc::tabs {
@@ -9952,6 +11567,10 @@ proc qc::showShortcuts {} {
                 "Ctrl+G / Ctrl+L"        "Ir para linha"
                 "Ctrl+Shift+L"           "Listar TODOs/FIXMEs"
                 "F12 / Alt+←"            "Ir para definição / Voltar"
+                "Shift+F6"               "Renomear símbolo em todos os arquivos"
+                "Ctrl+P / Ctrl+Shift+N"  "Ir para arquivo (nome:linha, @símbolo)"
+                "Ctrl+Alt+N"             "Ir para símbolo"
+                "Ctrl+Alt+F"             "Procurar/substituir em arquivos"
                 "Ctrl+Clique"            "Ir para definição (nome sublinhado)"
             }}
             {"Edição" {
@@ -11213,7 +12832,7 @@ proc qc::edLang {e} {
 # A janela host deve mostrar a pré-visualização (a aba dela é Markdown)?
 proc qc::mdWant {host} {
     # o painel da divisão do editor não tem pré-visualização própria
-    if {[isSplit $host]} {return 0}
+    if {[isSplit $host] || [isEmbed $host]} {return 0}
     set e [hostEd $host]
     expr {$::qc::cfg(mdpreview) && $e ne "" && [winfo exists $e] && [edLang $e] eq "markdown"}
 }
