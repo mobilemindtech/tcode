@@ -6772,7 +6772,9 @@ proc qc::tabDrag {c x} {
 
 proc qc::tabDrop {c} {
     variable DRAG
-    if {[info exists DRAG] && [lindex $DRAG 2]} {$c configure -cursor ""}
+    if {[info exists DRAG] && [llength $DRAG] && [lindex $DRAG 2]} {
+        $c configure -cursor ""
+    }
     set DRAG {}
 }
 
