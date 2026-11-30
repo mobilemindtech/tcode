@@ -647,6 +647,7 @@ proc qc::buildMenus {} {
     $m add command -label "Formatar código" -accelerator Ctrl+Shift+F -command qc::formatCode
     $m add checkbutton -label "Formatar ao salvar"
     $m add command -label "Verificar código (linter)" -accelerator F8 -command qc::lint
+    $m add checkbutton -label "Verificar ao salvar"
     $m add separator
     $m add command -label "Completar palavra" -accelerator Ctrl+Espaço -command {focus $::qc::ed; qc::acShow 1}
     $m add checkbutton -label "Sugerir ao digitar" -variable ::qc::cfg(autocomp)
@@ -1723,6 +1724,7 @@ proc qc::runProject {pf name} {
     if {$cfg(autoclear)} {clearConsole}
     ::qc::_edw tag remove errline 1.0 end
     ::qc::_edw tag remove warnline 1.0 end
+    qc::clearLineMsgs
     if {$::tcl_platform(platform) eq "windows"} {
         set argv [list cmd /c $cmd]
     } else {
@@ -3278,6 +3280,7 @@ proc qc::gutHover {g on} {
 proc qc::onChange {} {
     ::qc::_edw tag remove errline 1.0 end
     ::qc::_edw tag remove warnline 1.0 end
+    qc::clearLineMsgs
     schedHighlight
     mdSched
     schedGutter
@@ -5110,6 +5113,25 @@ proc qc::hoverSched {w x y {state 0}} {
     variable tipAfter
     variable tipKey
     if {$state & 4} {linkUpdate $w $x $y} else {linkClear}
+    # linha marcada pelo linter/execução: mostra as mensagens dela
+    if {$w eq $::qc::ed} {
+        set i [$w index @$x,$y]
+        set dl [$w dlineinfo $i]
+        if {[llength $dl] && $y >= [lindex $dl 1] && $y < [lindex $dl 1] + [lindex $dl 3]} {
+            set msgs [lineMsgsAt $w $i]
+            if {[llength $msgs]} {
+                set key [list msg [$w index "$i linestart"]]
+                if {$key eq $tipKey && [winfo exists .tip]} {return}
+                after cancel $tipAfter
+                catch {destroy .tip}
+                set tipKey ""
+                # tclint-disable-next-line command-args
+                set tipAfter [after 350 [list qc::tipShowMsgs $w $key $msgs $x $i]]
+                return
+            }
+        }
+        if {[lindex $tipKey 0] eq "msg"} {tipHide}
+    }
     if {!$::qc::cfg(hoverdef) || $w ne $::qc::ed} {return}
     after cancel $tipAfter
     set wd [wordUnderMouse $w $x $y]
@@ -5212,8 +5234,13 @@ proc qc::tipShow {w wd x y} {
     }
     $t.t configure -width $wmax -height [lindex [split [$t.t index end-1c] .] 0] \
         -state disabled
-    # abaixo da linha do mouse; acima, se não couber na tela
+    tipPlace $w $t $x $a
+}
+
+# Posiciona a dica t abaixo da linha do índice a (acima, se não couber).
+proc qc::tipPlace {w t x a} {
     set bb [$w bbox $a]
+    if {![llength $bb]} {set bb [lrange [$w dlineinfo $a] 0 3]}
     set rx [expr {[winfo rootx $w] + $x + 4}]
     set ry [expr {[winfo rooty $w] + [lindex $bb 1] + [lindex $bb 3] + 4}]
     update idletasks
@@ -6915,6 +6942,7 @@ proc qc::setContent {data} {
     $ed see 1.0
     ::qc::_edw tag remove errline 1.0 end
     ::qc::_edw tag remove warnline 1.0 end
+    qc::clearLineMsgs
     highlight
     updateTitle
 }
@@ -7134,6 +7162,10 @@ proc qc::updateFmtSaveMenu {} {
     set ok [expr {[llength [lget formatters]] || [hook reformat] ne ""}]
     $m entryconfigure $i -variable ::qc::cfg(fmtsave.$::qc::lang) \
         -state [expr {$ok ? "normal" : "disabled"}]
+    set i [$m index "Verificar ao salvar"]
+    if {![info exists ::qc::cfg(lintsave.$::qc::lang)]} {set ::qc::cfg(lintsave.$::qc::lang) 1}
+    $m entryconfigure $i -variable ::qc::cfg(lintsave.$::qc::lang) \
+        -state [expr {[llength [lget linters]] ? "normal" : "disabled"}]
 }
 
 # Reformata o editor w com o formatador interno da linguagem dele, se a
@@ -7158,10 +7190,18 @@ proc qc::formatOnSave {w} {
 # Depois de salvar a aba ativa (ok = resultado de saveTo): dispara a
 # ferramenta externa de formatação, se a opção estiver ligada.
 proc qc::fmtAfterSave {ok} {
-    if {$ok && [lcfg fmtsave] eq "1" && [currentTool formatters] ne ""} {
+    if {!$ok} {return $ok}
+    if {[lcfg fmtsave] eq "1" && [currentTool formatters] ne ""} {
         formatCode 1
     }
+    # com formatação em andamento, a verificação roda no fim dela (formatDone)
+    if {![info exists ::qc::FT(save)] || !$::qc::FT(save)} {lintAfterSave}
     return $ok
+}
+
+# Verificar ao salvar (cfg(lintsave.<lang>), ligado por padrão).
+proc qc::lintAfterSave {} {
+    if {[lcfg lintsave] eq "1" && [currentTool linters] ne ""} {lint 1}
 }
 
 # --- arquivos alterados fora do editor ---------------------------------------
@@ -10618,6 +10658,7 @@ proc qc::run {selOnly} {
     }
     ::qc::_edw tag remove errline 1.0 end
     ::qc::_edw tag remove warnline 1.0 end
+    qc::clearLineMsgs
 
     set p [prepareCode $code $selOnly]
     set name [dict get $p name]
@@ -10842,15 +10883,88 @@ proc qc::linkify {line tag {ctx ::qc::R}} {
         conAppend $txt [list $tag link $lt]
         $con tag bind $lt <1> [list qc::gotoTabLine $R(ed) $target $col]
         set pos [expr {$me + 1}]
-        if {$tag eq "warn" && [winfo exists $R(ed)]} {
-            $R(ed) tag add warnline $target.0 "$target.0 lineend +1c"
-        }
-        if {$tag eq "stderr" && [winfo exists $R(ed)]} {
-            $R(ed) tag add errline $target.0 "$target.0 lineend +1c"
+        if {$tag in {warn stderr} && [winfo exists $R(ed)]} {
+            set lt [expr {$tag eq "warn" ? "warnline" : "errline"}]
+            $R(ed) tag add $lt $target.0 "$target.0 lineend +1c"
+            addLineMsg $R(ed) $target $tag [string range $line $me+1 end] $line
         }
     }
     conAppend [string range $line $pos end]\n $tag
     return $nlinks
+}
+
+# --- mensagens das linhas marcadas (errline/warnline) -----------------------
+# Cada mensagem fica numa tag lmsg<n> sobre a linha (acompanha as edições);
+# o texto vai em LMSG(lmsg<n>) = {tag mensagem}. A dica do mouse mostra as
+# mensagens da linha enquanto ela continuar marcada.
+
+proc qc::addLineMsg {ed line tag rest whole} {
+    variable LMSG
+    variable lmsgSeq
+    set msg [string trim $rest " \t:-"]
+    if {$msg eq ""} {set msg [string trim $whole]}
+    set mt lmsg[incr lmsgSeq]
+    set LMSG($mt) [list $tag $msg]
+    $ed tag add $mt $line.0 "$line.0 lineend"
+    $ed tag lower $mt
+}
+
+# Apaga as mensagens do editor w (padrão: a aba ativa); as marcas são
+# removidas à parte.
+proc qc::clearLineMsgs {{w ""}} {
+    variable LMSG
+    if {![array size LMSG]} {return}
+    if {$w eq ""} {set w $::qc::ed}
+    if {![winfo exists $w]} {return}
+    foreach mt [lsearch -all -inline -glob [$w tag names] lmsg*] {
+        $w tag delete $mt
+        unset -nocomplain LMSG($mt)
+    }
+}
+
+# Mensagens {tag texto} da linha do índice i, se ela ainda estiver marcada.
+proc qc::lineMsgsAt {w i} {
+    variable LMSG
+    set a [$w index "$i linestart"]
+    set names [$w tag names $a]
+    if {"errline" ni $names && "warnline" ni $names} {return {}}
+    set out {}
+    foreach mt [lsort -dictionary [lsearch -all -inline -glob $names lmsg*]] {
+        if {[info exists LMSG($mt)] && $LMSG($mt) ni $out} {lappend out $LMSG($mt)}
+    }
+    return $out
+}
+
+proc qc::tipShowMsgs {w key msgs x a} {
+    variable C
+    variable tipKey
+    if {$w ne $::qc::ed || ![winfo exists $w]} {return}
+    catch {destroy .tip}
+    set tipKey $key
+    set t .tip
+    toplevel $t -background #555555
+    wm withdraw $t
+    wm overrideredirect $t 1
+    catch {wm attributes $t -type tooltip}
+    text $t.t -background $C(ui) -foreground $C(edfg) -font QcMono -bd 0 \
+        -highlightthickness 0 -padx 8 -pady 6 -wrap word -cursor arrow
+    pack $t.t -padx 1 -pady 1
+    $t.t tag configure warn -foreground #e0c46c
+    $t.t tag configure stderr -foreground #ff8a80
+    foreach m [lrange $msgs 0 9] {
+        lassign $m tag msg
+        $t.t insert end [expr {$tag eq "warn" ? "⚠ " : "✖ "}] $tag "$msg\n"
+    }
+    if {[llength $msgs] > 10} {$t.t insert end "+[expr {[llength $msgs] - 10}] outras\n"}
+    $t.t delete end-1c
+    set wmax 10
+    foreach ln [split [$t.t get 1.0 end-1c] \n] {
+        set wmax [expr {max($wmax, min(100, [string length $ln]))}]
+    }
+    $t.t configure -width $wmax
+    update idletasks
+    $t.t configure -height [$t.t count -displaylines 1.0 end] -state disabled
+    tipPlace $w $t $x $a
 }
 
 proc qc::streamClosed {} {
@@ -11201,31 +11315,54 @@ proc qc::toolSecs {ctx} {
 
 # --- verificação (linter) ---------------------------------------------------
 
-proc qc::lint {} {
+# onSave: chamado por "Verificar ao salvar" (sem avisos se não houver
+# verificador; a saída só vai para o console se houver o que mostrar).
+proc qc::lint {{onSave 0}} {
     variable ed
     variable LT
     variable file
     if {[info exists LT(ed)]} {
-        set ::qc::status "Já existe uma verificação em andamento"
+        if {!$onSave} {set ::qc::status "Já existe uma verificação em andamento"}
         return
     }
     set t [currentTool linters]
     if {$t eq ""} {
-        set ::qc::status "[lget name]: nenhum verificador (linter) disponível"
+        if {!$onSave} {set ::qc::status "[lget name]: nenhum verificador (linter) disponível"}
         return
     }
     set exe [toolExe $t]
-    if {$exe eq ""} {toolMissing $t; return}
+    if {$exe eq ""} {
+        if {!$onSave} {toolMissing $t}
+        return
+    }
     set path [toolSetup ::qc::LT lint $t [$ed get 1.0 end-1c]]
+    set LT(save) $onSave
+    set LT(saved) $::qc::status
     set wd [expr {$file eq "" ? [pwd] : [file dirname $file]}]
     foreach tg {errline warnline} {$ed tag remove $tg 1.0 end}
-    toolHeader Verificando ::qc::LT
-    set ::qc::status "Verificando…"
+    clearLineMsgs $ed
+    if {!$onSave} {
+        toolHeader Verificando ::qc::LT
+        set ::qc::status "Verificando…"
+    }
     toolExec [toolCmd $t $exe $path $wd] $wd qc::lintDone
 }
 
 proc qc::lintDone {code out err} {
     variable LT
+    # o texto mudou desde o início: as linhas citadas já não valem
+    if {![winfo exists $LT(ed)]
+        || [string trimright [$LT(ed) get 1.0 end-1c] \n] ne [string trimright $LT(code) \n]} {
+        array unset LT
+        return
+    }
+    set quiet [expr {$LT(save) && $code eq "0" && [string trim $out$err] eq ""}]
+    if {$quiet} {
+        set ::qc::status "$LT(saved)  ·  nenhum problema ([runnerLabel $LT(tool)])"
+        array unset LT
+        return
+    }
+    if {$LT(save)} {toolHeader Verificando ::qc::LT}
     set n [toolOutput ::qc::LT $out $err]
     set secs [toolSecs ::qc::LT]
     if {$n > 0} {
@@ -11238,7 +11375,8 @@ proc qc::lintDone {code out err} {
         set msg "[runnerLabel $LT(tool)] terminou com código de saída $code"
         conAppend "■ $msg\n" stderr
     }
-    set ::qc::status $msg
+    if {$n > 0} {append msg " (passe o mouse na linha marcada)"}
+    set ::qc::status [expr {$LT(save) ? "$LT(saved)  ·  $msg" : $msg}]
     array unset LT
 }
 
@@ -11294,6 +11432,7 @@ proc qc::formatDone {code out err} {
     if {$FT(save)} {
         formatSaveDone $code $out
         array unset FT
+        lintAfterSave
         return
     }
     if {$code ne "0"} {
