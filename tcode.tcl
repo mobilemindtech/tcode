@@ -4786,9 +4786,17 @@ proc qc::defCands {text id} {
 
 # Assinatura: a linha da definição e, se os parênteses abertos a partir do
 # nome continuarem abertos, as seguintes (até 8). Devolve {texto últimaLinha}.
+# Linhas longas (arquivos minificados: o arquivo todo numa linha) entram só
+# num trecho a partir da definição; senão cada definição guardaria a linha
+# inteira e o índice da pasta cresceria sem limite.
 proc qc::defSig {lines L col} {
+    set max 200
     set line [lindex $lines $L]
     if {$col > 0 && [string index $line $col-1] eq "("} {incr col -1}
+    if {[string length $line] > $max} {
+        set line [string range $line $col [expr {$col + $max - 1}]]…
+        set col 0
+    }
     set rest [string range $line $col end]
     set depth [expr {[regexp -all {\(} $rest] - [regexp -all {\)} $rest]}]
     set sig [list [string trim $line]]
@@ -4796,6 +4804,7 @@ proc qc::defSig {lines L col} {
     while {$depth > 0 && $E + 1 < [llength $lines]} {
         incr E
         set ln [lindex $lines $E]
+        if {[string length $ln] > $max} {set ln [string range $ln 0 $max-1]…}
         if {$E < $L + 8} {lappend sig "  [string trim $ln]"}
         incr depth [expr {[regexp -all {\(} $ln] - [regexp -all {\)} $ln]}]
         if {$E >= $L + 30} {break}
@@ -4842,6 +4851,7 @@ proc qc::defDoc {lines L cpre cend} {
     }
     while {$k >= 0 && [llength $doc] < 60} {
         set t [string trim [lindex $lines $k]]
+        if {[string length $t] > 200} {set t [string range $t 0 199]…}
         if {$block} {
             set doc [linsert $doc 0 $t]
             if {[string match "/\\**" $t] || ($cend ne "" && [string first $cpre $t] == 0)} {break}
