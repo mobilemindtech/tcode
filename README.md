@@ -33,6 +33,10 @@ pode ser interrompida a qualquer momento.
   direito tem Fechar / Fechar as outras / Fechar as da esquerda / Fechar
   as da direita / Copiar caminho. Arraste uma aba para os lados para mudar
   a ordem. As abas são reabertas na próxima vez, na mesma ordem
+- Aba de pré-visualização (como no Sublime): um clique num arquivo do painel
+  lateral abre-o numa aba com o nome em itálico, que é reaproveitada pelo
+  próximo arquivo clicado. Ela fica aberta ao ser alterada, com duplo clique
+  na aba ou no arquivo, ou com Enter na árvore
 - Editor dividido: Arquivo > Dividir à direita (Ctrl+\\) ou Dividir abaixo
   (Ctrl+|), ou Abrir à direita/abaixo no menu da aba, leva a aba para um
   segundo painel ao lado ou abaixo dos outros. O botão ⇅/⇆ do painel troca a
@@ -116,7 +120,14 @@ pode ser interrompida a qualquer momento.
   plano). ↑/↓ escolhem, Enter/Tab aceitam, Esc fecha; Editar > Sugerir ao
   digitar liga/desliga o modo automático
 - Painel lateral com a árvore de arquivos de uma pasta (Arquivo > Abrir pasta,
-  Ctrl+Shift+O; Ctrl+B mostra/esconde; `tcode pasta/` abre direto)
+  Ctrl+Shift+O; Ctrl+B mostra/esconde; `tcode pasta/` abre direto). Ao abrir
+  outra pasta com algo aberto, pergunta se abre nesta janela (fechando os
+  arquivos da pasta anterior) ou numa nova janela; Fechar pasta também fecha
+  os arquivos dela
+- Seletor de arquivo/pasta próprio (Abrir, Abrir pasta, Comparar com…):
+  digitar filtra a lista (trecho do nome ou letras na ordem: `palp` acha
+  `projeto_alpha`), ↑/↓ escolhem, Tab entra na pasta, Backspace com o filtro
+  vazio sobe, Esc limpa o filtro; o campo de cima aceita um caminho digitado
 - Terminal embutido (Exibir > Terminal, Ctrl+'): um xterm com as cores do
   editor, aberto na pasta do projeto, ao lado da saída ou no lugar dela
   (Exibir > Terminal ao lado / no lugar da saída). No modo "no lugar", a
@@ -177,6 +188,20 @@ pode ser interrompida a qualquer momento.
 | Shell     | `.sh .bash .zsh .ksh` | `bash`, `sh`, `zsh`, `dash` |
 | Markdown  | `.md .markdown .mkd .mdown` | — (Ctrl+R pré-visualiza) |
 
+Em `lang/` (carregadas junto, sem mexer no script):
+
+| Linguagem | Extensões | Interpretadores |
+|-----------|-----------|-----------------|
+| C         | `.c .h` | `gcc`, `clang` (compila com `-Wall -Wextra -g` e executa) |
+| CSS       | `.css` | — |
+| Go        | `.go` | `go run` (`go test -v` em `_test.go`) |
+| GSP       | `.gsp` | — (Ctrl+R verifica) |
+| HTML      | `.html .htm .xhtml .shtml` | — (Ctrl+R abre no navegador) |
+| JavaScript | `.js .mjs .cjs` | `node` (PATH ou nvm) |
+| JSON      | `.json .jsonc .geojson .webmanifest` | — (Ctrl+R verifica) |
+| Pug       | `.pug .jade` | `pug` do pug-cli (Ctrl+R mostra o HTML gerado) |
+| YAML      | `.yaml .yml` | — (Ctrl+R verifica) |
+
 Detalhes por linguagem:
 
 - **Tcl** — o script roda num wrapper que mostra o valor de retorno do script
@@ -235,6 +260,110 @@ Detalhes por linguagem:
   (reduzidas se forem largas); links externos abrem no navegador, links
   para arquivos abrem no editor e `#âncora` rola até o título. Enter
   continua listas e citações (num item vazio, encerra a lista).
+- **Go** — com o arquivo salvo, `go run`/`go vet` rodam no pacote de verdade
+  (com `go.mod`, `.`; sem, a lista dos arquivos do pacote) usando
+  `-overlay` com o texto do editor, então alterações não salvas valem e os
+  outros arquivos do pacote também. Uma pasta de scripts soltos (cada um com
+  o seu `main`) roda só o arquivo. `_test.go` roda com `go test -v`. Tab
+  indenta com tab, como o `gofmt`. Sem servidor de linguagem, lendo os
+  fontes (cache por arquivo):
+  - **F12 / Ctrl+clique** vai ao código, inclusive das bibliotecas:
+    biblioteca padrão (`$GOROOT/src`), o próprio módulo, `vendor/`,
+    `replace` para pasta local e dependências em `$GOMODCACHE` (versão do
+    `require`; sem ela, a mais nova baixada). Funciona em `pacote.Nome`, em
+    métodos e campos (`client.Do`, `resp.Body.Close`, `r.URL.Query().Get`),
+    em métodos promovidos de tipos embutidos (`rw.ReadString` de um
+    `bufio.ReadWriter` vai ao `*bufio.Reader`) e continua funcionando
+    dentro do código da biblioteca aberto. O tipo das variáveis é deduzido
+    do receptor, dos parâmetros, de `var x T`, `x := T{}`/`&T{}`, `new(T)`,
+    `x := f()`/`a, err := pkg.F()` (tipo de retorno) e de cadeias de campos
+    e chamadas, seguindo os imports de cada arquivo da biblioteca. Sem saber
+    o tipo, oferece os métodos/campos com aquele nome no pacote atual e nos
+    importados. `len`, `error`… vão ao `builtin.go`.
+  - **Ctrl+F12 (Membros do tipo)**: no nome de um tipo ou de uma variável,
+    lista campos e métodos (com os promovidos; de outro pacote, só os
+    exportados) com a assinatura; escolher um vai até a definição.
+  - **Dica**: assinatura e comentário de documentação; num tipo, os campos
+    do struct (ou os métodos da interface) e a lista de métodos, com os
+    promovidos; no nome do pacote, a documentação dele.
+  - **Autocompletar**: digitar `.` depois de um pacote importado (ou da
+    biblioteca padrão ainda não importado) lista os nomes exportados; depois
+    de uma variável ou cadeia de tipo conhecido (`r.URL.`), os campos e
+    métodos.
+  - Arquivos de outro sistema/arquitetura (`_windows.go`, `_arm64.go`…) são
+    ignorados.
+  - Destaque de verbos de `Printf` (`%d`, `%v`…) e escapes nas strings,
+    `//go:` e nomes declarados em `func`, `func (r T)` e `type`.
+  - "Não usada" ignora nomes exportados, `init` e `main`.
+- **C** — Ctrl+R compila (`-Wall -Wextra -g`, `-I` da pasta do arquivo, as
+  opções de Ctrl+E e `-lm`) e executa; erros e avisos viram links. Sem
+  servidor de linguagem, lendo os fontes e os headers (cache por arquivo):
+  - **F12 / Ctrl+clique e dica** entram nos headers incluídos — `#include
+    "..."` (pasta do arquivo, `include/` e `src/` da pasta aberta) e
+    `<...>` (diretórios do compilador, de `cc -E -v`), transitivamente — e
+    nos outros `.c`/`.h` da pasta: `printf` mostra o protótipo do
+    `stdio.h` com o comentário dele; `FILE`, `size_t`, structs, typedefs,
+    enums e macros também.
+  - **Campos de struct/union**: em `p->campo`, `x.campo` e cadeias
+    (`b.next->center.x`, `f()->campo`, `v[i].campo`) o tipo vem da
+    declaração mais próxima (local, parâmetro ou global), seguindo
+    typedefs (inclusive de struct anônimo) e uniões anônimas.
+    Autocompletar abre sozinho depois de `.` e `->`; Ctrl+F12 lista os
+    campos (ou as constantes de um enum) e leva até eles.
+  - **Dica de um tipo**: o corpo inteiro do struct/union/enum.
+  - "Não usada" só julga funções e variáveis `static`.
+- **JSON** — formatador e verificador embutidos (sem dependências): erros de
+  sintaxe com linha/coluna, chaves repetidas (aviso), vírgula sobrando (erro
+  no `.json`, aviso no `.jsonc`). Comentários `//` e `/* */` são aceitos e
+  mantidos pelo formatador, que preserva a ordem das chaves e os números.
+- **YAML** — destaque de chaves, âncoras/aliases (F12 em `*nome` vai ao
+  `&nome`), tags, blocos `|`/`>` e constantes. O formatador embutido só
+  reindenta (níveis de 2 espaços, `-   x` vira `- x`) e não toca no conteúdo
+  dos blocos `|`/`>`.
+- **HTML** — dentro de `<script>` e `<style>`, o destaque do JavaScript e do
+  CSS (também em `style="..."` e `on*="..."`); `<script type="application/json">`
+  como JSON e `type="text/x-template"` como HTML.
+  - **Digitação**: o `>` de uma tag de abertura insere o fechamento depois
+    do cursor; `</` completa o nome da tag aberta mais próxima e alinha a
+    linha com ela; Enter entre `<div>|</div>` abre um bloco indentado; `<`
+    sugere tags e, dentro de uma tag, as letras digitadas sugerem os
+    atributos dela.
+  - **F12/Ctrl+clique**: `href`/`src`/`action` abrem o arquivo
+    (`pagina.html#x` vai ao `id="x"`); `href="#x"`, `for="x"` e `aria-*` vão
+    ao `id="x"`; uma classe em `class="..."` vai às regras `.classe` do
+    `<style>`, das folhas de estilo ligadas e das abertas; funções do
+    `<script>` também.
+  - Verificação embutida: tag não fechada ou fechada fora de ordem,
+    fechamento sem abertura, `id` e atributo repetidos, comentário sem `-->`
+    (elementos de fechamento opcional, como `<li>` e `<p>`, seguem as regras
+    do HTML). Formatação embutida: reindenta pelas tags, sem quebrar linhas;
+    o conteúdo de `<pre>`/`<textarea>` não muda e o de `<script>`/`<style>`,
+    comentários e tags de várias linhas mantêm a indentação relativa.
+  - Ctrl+R abre no navegador; com alterações não salvas, abre uma cópia
+    temporária com `<base>` apontando para a pasta do arquivo (CSS, JS e
+    imagens relativos continuam funcionando).
+- **GSP** (Grails) — tudo do HTML, mais `${...}` e `<% %>` com o destaque do
+  Groovy (também dentro de valores de atributos e de `<script>`), comentários
+  `%{-- --}%` e `<%-- --%>`, sugestões das tags `g:`, `asset:` e `sec:` e
+  dos atributos delas. F12 segue as convenções do Grails: `template="x"` vai
+  ao `_x.gsp`; `controller="x"`/`action="y"` (também em
+  `${createLink(controller: 'x', action: 'y')}`) ao controlador e à ação;
+  `code="a.b"` às linhas dos `messages*.properties`; `<meta name="layout"
+  content="x">` ao layout; `<asset:* src="...">` aos arquivos de
+  `grails-app/assets`; `<prefixo:tag>` à definição na taglib. A
+  formatação também indenta os blocos `<% if (...) { %>` … `<% } %>`.
+- **Pug** — destaque de tags, `.classes`/`#ids`, atributos (valores como
+  JavaScript), palavras-chave, linhas `-` e `=` (JavaScript), `#{...}` e
+  `#[tag ...]`, blocos `script.`/`style.` (JavaScript/CSS) e comentários
+  com o bloco indentado. F12 em `include`/`extends` abre o arquivo; em
+  `+mixin`, vai à definição (também nos arquivos incluídos); em `block`, ao
+  do layout. Verificação embutida: mistura de tab e espaço, indentação que
+  não volta a um nível anterior, `(` e `#{` sem fechamento. Formatação
+  embutida: níveis de 2 espaços (blocos de texto/código e atributos de várias
+  linhas mantêm a posição relativa).
+- **JavaScript** e **CSS** — usados também dentro do HTML/GSP/Pug. CSS tem
+  formatador embutido (reindentação pelas chaves); F12 em `.classe`/`#id`
+  nas folhas de estilo do projeto.
 - **OCaml** — o runner OxCaml procura o toplevel no switch ativo do opam
   (`OPAM_SWITCH_PREFIX`) ou em `~/.opam/*ox*/bin/ocaml`.
 
@@ -249,6 +378,15 @@ Detalhes por linguagem:
 | Scheme (Chez)  | embutido: reindentação no estilo do Emacs | compilação sem executar: sintaxe, nº de argumentos e identificadores não definidos |
 | Scheme (Kawa)  | embutido: reindentação no estilo do Emacs | `kawa -C` (compila sem executar) com avisos de variável não definida, código inalcançável, `void` usado… |
 | OCaml / OxCaml | `ocamlformat` (ou `ocp-indent`, se não houver) | `ocamlc -c` com os avisos `:standard` do dune |
+| C         | `clang-format` (com `.clang-format`, se houver); sem ele, embutido (reindentação pelas chaves) | o compilador com `-fsyntax-only -Wall -Wextra` |
+| Go        | `goimports` (ou `gofmt`, que vem com o Go) | `go vet` (no pacote, com o texto não salvo) |
+| JSON      | embutido | embutido |
+| YAML      | `yamlfmt` ou `prettier`; sem eles, embutido (reindentação) | `yamllint`; sem ele, Python + PyYAML (sintaxe e chaves repetidas); sem Python, embutido |
+| HTML      | `prettier`; sem ele, embutido (reindentação pelas tags) | `htmlhint`; sem ele, embutido |
+| GSP       | embutido (reindentação pelas tags e blocos `<% { %>`) | embutido |
+| Pug       | embutido (reindentação) | embutido |
+| CSS       | `prettier`; sem ele, embutido (reindentação pelas chaves) | — |
+| JavaScript | `prettier` | `node --check` (sintaxe) |
 
 - O verificador de Scheme segue o interpretador escolhido (cada implementação tem o seu).
 - Editar > Formatar ao salvar (por linguagem, desligado por padrão) formata
@@ -274,7 +412,7 @@ Detalhes por linguagem:
 ## Uso
 
 ```sh
-wish tcode.tcl ?-lang tcl|scala|scheme|scheme-chez|scheme-guile|scheme-kawa|ocaml|shell? ?arquivo?
+wish tcode.tcl ?-lang tcl|scala|scheme|scheme-chez|scheme-guile|scheme-kawa|ocaml|shell|c|go|json|yaml|html|gsp|pug|javascript|css? ?arquivo?
 ```
 
 Ou, com permissão de execução:
@@ -322,6 +460,7 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Ctrl+G / Ctrl+L | Ir para linha |
 | Ctrl+Shift+L | Listar TODOs/FIXMEs do arquivo |
 | F12 / Alt+← | Ir para definição / Voltar |
+| Ctrl+F12 | Membros do tipo (campos e métodos; Go e C) |
 | Shift+F6 | Renomear símbolo em todos os arquivos |
 | Ctrl+P / Ctrl+Shift+N | Ir para arquivo (`nome:linha`, `@símbolo`) |
 | Ctrl+Alt+N | Ir para símbolo |
@@ -419,12 +558,24 @@ Nos `args` do runner:
 Outras chaves aceitas: `capType`, `numberWord`, `sub`, `styles`, `commentRe`,
 `commentEnd`, `dedentChars`, `autoPairs`, `defThroughBrace`, `col0`, `infoRe`, `warnRe`,
 `grayInfo`, `rainbow` (1 = parênteses coloridos por nível), `pretty` (palavra →
-símbolo exibido no lugar dela, ex.: `{define λ}`) (veja `langDefaults` no código).
+símbolo exibido no lugar dela, ex.: `{define λ}`), `useTabs` (1 = indenta com
+tab), `runHint`, `embed` (tokens com outra linguagem dentro, coloridos pelo
+hook `embed`, como `<script>` no HTML), `acTrigger` (regex do texto antes do
+cursor que abre os membros do hook `acMembers` na hora; padrão: depois de `.`
+e `->`) (veja `langDefaults` no código).
 
 Hooks opcionais podem ser definidos como procs em `::qc::lang::<id>::` —
 `init`, `wordTag`, `prepare`, `defaultExt`, `newlineIndent`, `stderrLine`,
-`findExe`, `reformat` (formatador embutido: texto → texto), `run` (substitui
-a execução, como no Markdown) (as linguagens embutidas servem de exemplo).
+`findExe`, `reformat` (formatador embutido: texto → texto; usado também quando
+nenhum formatador externo está instalado), `lint` (verificador embutido: texto →
+lista `{linha coluna mensagem aviso?}`), `run` (substitui a execução, como no
+Markdown), `command` (ajusta a linha de comando da execução/ferramenta),
+`defsAt`, `sigMore`, `tipExtra`, `acMembers`, `unusedSkip` (F12, dica,
+autocompletar e "não usada" sob medida; veja `lang/go.tcl`), `embed`
+(token → faixas `{tag início fim}`; `qc::embedLex <linguagem> <texto>` dá as
+de outra linguagem) e `charTyped` (reage ao caractere digitado, como fechar
+tags; veja `lang/html.tcl`) (as linguagens
+embutidas e as de `lang/` servem de exemplo).
 
 Formatadores e linters externos ficam nas chaves `formatters` e `linters`, com
 o mesmo formato dos runners (a descrição completa das chaves está no código,

@@ -7,7 +7,7 @@
 # código roda em um processo separado (a interface não trava e a execução
 # pode ser interrompida).
 #
-# Uso: wish qconsole.tcl ?-lang tcl|scala|scheme|scheme-kawa|...? ?arquivo?
+# Uso: wish qconsole.tcl ?-lang tcl|scala|scheme|scheme-kawa|html|...? ?arquivo?
 #
 # ---------------------------------------------------------------------------
 # Definição de linguagens
@@ -52,13 +52,25 @@
 # defWords: %W = alternativas das defWords, %N = regex de palavra; UM grupo), docString (1 = string logo após a assinatura é
 # documentação, como em Scheme), pretty (palavra -> símbolo exibido no lugar
 # dela, ex.: {define λ}; o texto não muda), linters e formatters
-# (ferramentas externas; ver "Verificação (linter) e formatação") (ver
+# (ferramentas externas; ver "Verificação (linter) e formatação"), useTabs
+# (1 = indenta com tab, como o gofmt), runHint (texto na barra de status
+# quando o hook run substitui a execução), embed (tokens com outra
+# linguagem dentro, coloridos pelo hook embed), acTrigger (regex do texto
+# antes do cursor que abre os membros do hook acMembers na hora) (ver
 # langDefaults).
 # Hooks opcionais: procs em ::qc::lang::<id>:: -- init, wordTag, prepare,
 # defaultExt, newlineIndent, stderrLine, findExe, reformat (formatador
-# embutido), run (substitui a execução: Markdown), apiSources, apiParse,
-# defQual (ver as embutidas; as três últimas montam o índice de biblioteca
-# usado na dica e no F12).
+# embutido; também usado quando nenhum formatador externo está instalado),
+# lint (verificador embutido: texto -> {linha coluna mensagem aviso?}),
+# run (substitui a execução: Markdown), command (ajusta a linha de comando
+# da execução/ferramenta), defsAt (definições pelo contexto do nome no
+# editor), defsExtra, sigMore (estende a assinatura da dica), tipExtra
+# (linhas a mais na dica), acMembers (membros sugeridos depois de "x."),
+# importFiles, unusedSkip, apiSources, apiParse, defQual (ver as embutidas
+# e lang/go.tcl; as três últimas montam o índice de biblioteca usado na
+# dica e no F12), embed (tag texto -> {{tag início fim} ...}; qc::embedLex
+# colore com outra linguagem), charTyped (caractere digitado; 1 = tratado;
+# ver lang/html.tcl).
 # Tags de cor disponíveis: veja qc::S; "styles" define novas.
 
 package require Tk 8.6-
@@ -157,7 +169,7 @@ namespace eval qc {
         runners {} errPatterns {} col0 0 infoRe "" warnRe "" grayInfo 0
         templates {} autoPairs {() [] \{\} \"\" ''} rainbow 0 defPatterns {}
         docString 0 pretty {} linters {} formatters {} defWordsRe ""
-        quoteAtWordStart 0
+        quoteAtWordStart 0 useTabs 0 runHint "" embed {} acTrigger {(?:\.|->)$}
     }
     namespace eval lang {}
 }
@@ -665,6 +677,7 @@ proc qc::buildMenus {} {
     $m add command -label "Ir para símbolo…" -accelerator Ctrl+Alt+N -command {qc::quickOpen @}
     $m add command -label "Ir para linha…" -accelerator Ctrl+G -command qc::gotoDialog
     $m add command -label "Ir para definição" -accelerator F12 -command qc::goToDefinition
+    $m add command -label "Membros do tipo…" -accelerator Ctrl+F12 -command qc::typeMembers
     $m add command -label "Voltar" -accelerator Alt+← -command qc::navBack
     $m add command -label "Listar TODOs…" -accelerator Ctrl+Shift+L -command qc::todoList
     $m add command -label "Listar definições não usadas…" -command qc::unusedList
@@ -759,6 +772,7 @@ proc qc::buildMenus {} {
     # menus de contexto
     set m [menu .edpop -tearoff 0]
     $m add command -label "Ir para definição" -accelerator F12 -command qc::goToDefinition
+    $m add command -label "Membros do tipo…" -accelerator Ctrl+F12 -command qc::typeMembers
     $m add command -label "Renomear símbolo…" -accelerator Shift+F6 -command qc::renameSymbol
     $m add separator
     $m add command -label "Recortar" -command {event generate $::qc::ed <<Cut>>}
@@ -918,6 +932,7 @@ proc qc::setupBindings {} {
         <Control-braceright> qc::unfoldCursor
         <F8>                qc::lint
         <F12>               qc::goToDefinition
+        <Control-F12>       qc::typeMembers
         <Shift-F6>          qc::renameSymbol
         <Control-p>         qc::quickOpen
         <Control-N>         qc::quickOpen
@@ -1105,7 +1120,9 @@ proc qc::buildSide {} {
     $t tag configure dir -foreground $::qc::C(uifg)
     bind $t <<TreeviewOpen>> {qc::treeFill [.side.t focus]}
     bind $t <ButtonRelease-1> {qc::treeClick %x %y}
-    bind $t <Return> {qc::treeActivate [.side.t focus]}
+    # duplo clique / Enter: abre o arquivo fixo (fora da pré-visualização)
+    bind $t <Double-1> {qc::treeClick %x %y 0}
+    bind $t <Return> {qc::treeActivate [.side.t focus] 0}
     bind $t <Button-3> {qc::treePopup %x %y %X %Y}
     bind $t <F2> {qc::treeRename [.side.t focus]}
     bind $t <Delete> {qc::treeDelete [.side.t focus]}
@@ -1139,15 +1156,20 @@ proc qc::fillDir {parent dir} {
     }
 }
 
-proc qc::treeClick {x y} {
+proc qc::treeClick {x y {preview 1}} {
     set t .side.t
     set item [$t identify item $x $y]
     if {$item eq "" || [string match *indicator* [$t identify element $x $y]]} {return}
+    if {!$preview} {
+        # o duplo clique numa pasta já foi tratado pelos cliques simples
+        if {[$t tag has file $item]} {treeActivate $item 0}
+        return
+    }
     treeActivate $item
 }
 
-# Arquivo: abre no editor. Pasta: abre/fecha o nó.
-proc qc::treeActivate {item} {
+# Arquivo: abre no editor (em pré-visualização, se preview). Pasta: abre/fecha o nó.
+proc qc::treeActivate {item {preview 1}} {
     set t .side.t
     if {$item eq "" || ![$t exists $item]} {return}
     if {[$t tag has dir $item]} {
@@ -1156,7 +1178,7 @@ proc qc::treeActivate {item} {
         $t item $item -open $open
         return
     }
-    if {$item ne $::qc::file} {openFile $item}
+    if {$item ne $::qc::file || !$preview} {openFile $item $preview}
     focus $::qc::ed
 }
 
@@ -1404,17 +1426,25 @@ proc qc::treeDelete {item} {
     set ::qc::status "Excluído: $tail"
 }
 
-# Seletor de pasta próprio: clique seleciona e "Abrir" abre a pasta
-# selecionada (o diálogo do Tk abriria a pasta de cima); duplo clique entra.
-proc qc::chooseDir {title {init ""}} {
+# Seletor de pasta/arquivo próprio. Digitar filtra a lista (trecho do nome
+# ou letras na ordem, sem diferenciar maiúsculas); ↑/↓ escolhem, Tab entra
+# na pasta escolhida, Backspace com o filtro vazio sobe, Esc limpa o filtro
+# (ou cancela). Pasta: "Abrir" (Enter) usa a pasta escolhida, ou a atual se
+# nenhuma estiver; duplo clique entra. Arquivo (files=1): Enter/duplo
+# clique entra na pasta ou abre o arquivo.
+proc qc::chooseDir {title {init ""} {files 0}} {
     variable C
     variable CD
     set w .cdir
     destroy $w
     if {$init eq "" || ![file isdirectory $init]} {set init [pwd]}
     set CD(path) [file normalize $init]
+    set CD(files) $files
     set CD(hidden) 0
     set CD(done) 0
+    set CD(filter) ""
+    set CD(all) {}
+    set CD(shown) {}
     toplevel $w -background $C(ui)
     wm title $w $title
     wm transient $w .
@@ -1424,68 +1454,193 @@ proc qc::chooseDir {title {init ""}} {
     ttk::entry $w.f.top.e -textvariable ::qc::CD(path)
     pack $w.f.top.up -side left
     pack $w.f.top.e -side left -fill x -expand 1 -padx {6 0}
+    ttk::frame $w.f.flt
+    ttk::label $w.f.flt.l -text "Filtrar:"
+    ttk::entry $w.f.flt.e -textvariable ::qc::CD(filter)
+    ttk::label $w.f.flt.n -foreground #8a8a8a -width 12 -anchor e
+    pack $w.f.flt.l -side left
+    pack $w.f.flt.e -side left -fill x -expand 1 -padx {6 6}
+    pack $w.f.flt.n -side left
     listbox $w.f.l -font TkDefaultFont -background $C(field) -foreground $C(edfg) \
         -selectbackground $C(sel) -selectforeground #ffffff -bd 0 \
         -highlightthickness 0 -activestyle none -exportselection 0 \
         -yscrollcommand [list $w.f.sy set]
     ttk::scrollbar $w.f.sy -orient vertical -command [list $w.f.l yview]
-    ttk::label $w.f.hint -foreground #8a8a8a \
-        -text "Duplo clique entra na pasta · Abrir usa a selecionada (ou a atual)"
+    ttk::label $w.f.hint -foreground #8a8a8a -text [expr {$files
+        ? "Digite para filtrar · Enter abre (pasta: entra) · Tab entra · Backspace sobe"
+        : "Digite para filtrar · Tab/duplo clique entra · Enter abre a escolhida (ou a atual)"}]
     ttk::frame $w.f.b
-    ttk::checkbutton $w.f.b.h -text "Mostrar ocultas" -variable ::qc::CD(hidden) \
+    ttk::checkbutton $w.f.b.h -text "Mostrar ocultos" -variable ::qc::CD(hidden) \
         -command {qc::cdGo $::qc::CD(path)}
     ttk::button $w.f.b.ok -text Abrir -command qc::cdOk
     ttk::button $w.f.b.c -text Cancelar -command {set ::qc::CD(done) 1}
     pack $w.f.b.h -side left
     pack $w.f.b.c $w.f.b.ok -side right -padx {6 0}
     grid $w.f.top - -sticky ew -pady {0 6}
+    grid $w.f.flt - -sticky ew -pady {0 6}
     grid $w.f.l $w.f.sy -sticky nsew
     grid $w.f.hint - -sticky w -pady {4 0}
     grid $w.f.b - -sticky ew -pady {6 0}
     grid columnconfigure $w.f 0 -weight 1
-    grid rowconfigure $w.f 1 -weight 1
+    grid rowconfigure $w.f 2 -weight 1
     pack $w.f -fill both -expand 1
-    bind $w.f.l <Double-1> {qc::cdEnter}
+    bind $w.f.l <Double-1> {if {$::qc::CD(files)} {qc::cdActivate} else {qc::cdEnter}}
     bind $w.f.l <Right> {qc::cdEnter}
     bind $w.f.l <Left> {qc::cdUp}
-    bind $w.f.l <BackSpace> {qc::cdUp}
-    bind $w.f.l <Return> {qc::cdOk; break}
-    bind $w.f.top.e <Return> {qc::cdGo $::qc::CD(path); break}
-    bind $w <Escape> {set ::qc::CD(done) 1}
+    bind $w.f.l <Return> {qc::cdActivate; break}
+    # teclas digitadas na lista vão para o filtro
+    bind $w.f.l <KeyPress> {qc::cdListKey %K %A %s}
+    set fe $w.f.flt.e
+    bind $fe <Down> {qc::cdMove 1; break}
+    bind $fe <Up> {qc::cdMove -1; break}
+    bind $fe <Next> {qc::cdMove 10; break}
+    bind $fe <Prior> {qc::cdMove -10; break}
+    bind $fe <Return> {qc::cdActivate; break}
+    bind $fe <KP_Enter> {qc::cdActivate; break}
+    bind $fe <Tab> {qc::cdEnter; break}
+    bind $fe <BackSpace> {if {$::qc::CD(filter) eq ""} {qc::cdUp; break}}
+    bind $w.f.top.e <Return> {qc::cdPathEntered; break}
+    bind $w <Escape> {
+        if {$::qc::CD(filter) ne ""} {set ::qc::CD(filter) ""} else {set ::qc::CD(done) 1}
+    }
     wm protocol $w WM_DELETE_WINDOW {set ::qc::CD(done) 1}
-    wm geometry $w 560x420+[expr {[winfo rootx .] + 120}]+[expr {[winfo rooty .] + 80}]
+    wm geometry $w 600x460+[expr {[winfo rootx .] + 120}]+[expr {[winfo rooty .] + 80}]
+    trace add variable ::qc::CD(filter) write qc::cdFilterTrace
     cdGo $CD(path)
-    focus $w.f.l
+    focus $fe
     catch {grab $w}
     set CD(result) ""
     tkwait variable ::qc::CD(done)
+    trace remove variable ::qc::CD(filter) write qc::cdFilterTrace
     destroy $w
     return $CD(result)
 }
 
+# Seletor de arquivo (mesmo diálogo, listando também os arquivos).
+proc qc::chooseFile {title {init ""}} {
+    return [chooseDir $title $init 1]
+}
+
+proc qc::cdFilterTrace {args} {cdFilter}
+
 proc qc::cdGo {dir {select ""}} {
     variable CD
-    set l .cdir.f.l
     set dir [file normalize $dir]
     if {![file isdirectory $dir]} {bell; return}
     set CD(path) $dir
-    set names {}
-    foreach p [glob -nocomplain -types d -directory $dir *] {lappend names [file tail $p]}
-    if {$CD(hidden)} {
-        foreach p [glob -nocomplain -types {d hidden} -directory $dir *] {
-            set n [file tail $p]
-            if {$n ni {. ..}} {lappend names $n}
+    set types [expr {$CD(files) ? {d f} : {d}}]
+    set all {}
+    foreach tp $types {
+        set names {}
+        foreach p [glob -nocomplain -types $tp -directory $dir *] {lappend names [file tail $p]}
+        if {$CD(hidden)} {
+            foreach p [glob -nocomplain -types [list $tp hidden] -directory $dir *] {
+                set n [file tail $p]
+                if {$n ni {. ..}} {lappend names $n}
+            }
         }
+        foreach n [lsort -dictionary -unique $names] {lappend all [list $n [expr {$tp eq "d"}]]}
     }
+    set CD(all) $all
+    set CD(select) $select
+    # entrar numa pasta limpa o filtro (o trace redesenha a lista)
+    if {$CD(filter) ne ""} {set CD(filter) ""} else {cdFilter}
+}
+
+# Lista filtrada: primeiro os que contêm o texto, depois os que têm as
+# letras na ordem.
+proc qc::cdFilter {} {
+    variable CD
+    set l .cdir.f.l
+    if {![winfo exists $l]} {return}
+    set f [string tolower $CD(filter)]
+    if {$f eq ""} {
+        set shown $CD(all)
+    } else {
+        set fuzzy [join [lmap c [split $f ""] {string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} $c}] *]
+        set a {}
+        set b {}
+        foreach e $CD(all) {
+            set n [string tolower [lindex $e 0]]
+            if {[string first $f $n] >= 0} {
+                lappend a $e
+            } elseif {[string match *$fuzzy* $n]} {
+                lappend b $e
+            }
+        }
+        set shown [concat $a $b]
+    }
+    set CD(shown) $shown
     $l delete 0 end
-    foreach n [lsort -dictionary $names] {$l insert end $n}
-    # nada fica selecionado: "Abrir" logo após entrar abre a pasta atual
-    set i [expr {$select eq "" ? -1 : [lsearch -exact [$l get 0 end] $select]}]
-    if {$i < 0 && [$l size]} {set i 0}
+    foreach e $shown {
+        lassign $e n isdir
+        $l insert end [expr {$isdir && $CD(files) ? "$n/" : $n}]
+        if {$isdir && $CD(files)} {$l itemconfigure end -foreground #8fb4e0}
+    }
+    .cdir.f.flt.n configure -text [expr {$f eq "" ? "[llength $shown] itens"
+        : "[llength $shown] de [llength $CD(all)]"}]
+    $l selection clear 0 end
+    set i -1
+    if {$CD(select) ne ""} {
+        set i [lsearch -exact -index 0 $shown $CD(select)]
+        set CD(select) ""
+    }
+    if {$f ne "" && [llength $shown]} {
+        # com filtro, o primeiro fica escolhido: Enter usa ele
+        if {$i < 0} {set i 0}
+        $l selection set $i
+    } elseif {$i < 0 && [llength $shown]} {
+        # sem filtro nada fica selecionado: "Abrir" logo após entrar abre a
+        # pasta atual
+        set i 0
+    }
     if {$i >= 0} {
         $l activate $i
         $l see $i
     }
+}
+
+proc qc::cdMove {d} {
+    set l .cdir.f.l
+    set n [$l size]
+    if {!$n} {return}
+    # sem seleção, a 1ª seta escolhe o item ativo
+    set cur [lindex [$l curselection] 0]
+    set i [expr {$cur eq "" ? [$l index active] : $cur + $d}]
+    set i [expr {max(0, min($n - 1, $i))}]
+    $l selection clear 0 end
+    $l selection set $i
+    $l activate $i
+    $l see $i
+}
+
+proc qc::cdListKey {K A s} {
+    variable CD
+    if {$s & 0x0C} {return}
+    if {$A ne "" && [string is print $A] && $K ni {Return Tab}} {
+        append CD(filter) $A
+        focus .cdir.f.flt.e
+        .cdir.f.flt.e icursor end
+    } elseif {$K eq "BackSpace"} {
+        if {$CD(filter) eq ""} {
+            cdUp
+        } else {
+            set CD(filter) [string range $CD(filter) 0 end-1]
+        }
+    }
+}
+
+# Item escolhido: {nome pasta?} ou "".
+proc qc::cdCurrent {} {
+    variable CD
+    set l .cdir.f.l
+    set i [lindex [$l curselection] 0]
+    if {$i eq ""} {
+        if {$CD(filter) eq "" && !$CD(files)} {return ""}
+        set i [$l index active]
+    }
+    if {$i eq "" || $i >= [llength $CD(shown)]} {return ""}
+    return [lindex $CD(shown) $i]
 }
 
 proc qc::cdUp {} {
@@ -1495,18 +1650,45 @@ proc qc::cdUp {} {
 
 proc qc::cdEnter {} {
     variable CD
-    set l .cdir.f.l
-    set i [lindex [$l curselection] 0]
-    if {$i eq ""} {set i [$l index active]}
-    if {$i eq "" || $i >= [$l size]} {return}
-    cdGo [file join $CD(path) [$l get $i]]
+    set e [cdCurrent]
+    if {$e eq "" || ![lindex $e 1]} {bell; return}
+    cdGo [file join $CD(path) [lindex $e 0]]
+}
+
+# Enter (e duplo clique no seletor de arquivo): pasta entra, arquivo abre;
+# no seletor de pasta, abre a escolhida.
+proc qc::cdActivate {} {
+    variable CD
+    set e [cdCurrent]
+    if {$CD(files)} {
+        if {$e eq ""} {bell; return}
+        if {[lindex $e 1]} {cdEnter} else {cdOk}
+        return
+    }
+    cdOk
+}
+
+# Caminho digitado no campo de cima: pasta navega; arquivo abre.
+proc qc::cdPathEntered {} {
+    variable CD
+    set p [file normalize $CD(path)]
+    if {$CD(files) && [file isfile $p]} {
+        set CD(result) $p
+        set CD(done) 1
+        return
+    }
+    cdGo $p
 }
 
 proc qc::cdOk {} {
     variable CD
-    set l .cdir.f.l
-    set i [lindex [$l curselection] 0]
-    set CD(result) [expr {$i eq "" ? $CD(path) : [file join $CD(path) [$l get $i]]}]
+    set e [cdCurrent]
+    if {$CD(files)} {
+        if {$e eq "" || [lindex $e 1]} {bell; return}
+        set CD(result) [file join $CD(path) [lindex $e 0]]
+    } else {
+        set CD(result) [expr {$e eq "" ? $CD(path) : [file join $CD(path) [lindex $e 0]]}]
+    }
     set CD(done) 1
 }
 
@@ -1529,7 +1711,17 @@ proc qc::openFolder {{dir ""}} {
         updateRecentMenu
         return
     }
-    set cfg(folder) [file normalize $dir]
+    set dir [file normalize $dir]
+    # outra pasta com algo já aberto: nesta janela (fechando os arquivos da
+    # pasta anterior) ou numa nova janela
+    if {$dir ne $cfg(folder) && ($cfg(folder) ne "" || [fileTabs] ne "")} {
+        switch -- [askFolderWhere $dir] {
+            new {newWindow $dir; return}
+            same {if {![closeFolderTabs]} {return}}
+            default {return}
+        }
+    }
+    set cfg(folder) $dir
     set cfg(lastdir) $cfg(folder)
     set ::qc::folderName [file tail $cfg(folder)]
     addRecentDir $cfg(folder)
@@ -1541,10 +1733,85 @@ proc qc::openFolder {{dir ""}} {
 
 proc qc::closeFolder {} {
     variable cfg
+    if {![closeFolderTabs]} {return}
     set cfg(folder) ""
     projIndexClear
     .side.t delete [.side.t children {}]
     showSide 0
+}
+
+# Abas com arquivo (não "Sem título").
+proc qc::fileTabs {} {
+    set l {}
+    foreach w $::qc::tabs {
+        if {$::qc::TB($w,file) ne ""} {lappend l $w}
+    }
+    return $l
+}
+
+# Fecha as abas dos arquivos da pasta aberta (perguntando pelos modificados).
+# 0 se o usuário cancelou.
+proc qc::closeFolderTabs {} {
+    variable cfg
+    if {$cfg(folder) eq ""} {return 1}
+    set root [file normalize $cfg(folder)]/
+    foreach w [fileTabs] {
+        if {![winfo exists $w]} {continue}
+        if {[string first $root $::qc::TB($w,file)] == 0 && ![closeTab $w]} {
+            return 0
+        }
+    }
+    return 1
+}
+
+# Pergunta onde abrir a pasta: same, new ou "" (cancelado).
+proc qc::askFolderWhere {dir} {
+    set w .askdir
+    destroy $w
+    toplevel $w -background $::qc::C(ui)
+    wm title $w "Abrir pasta"
+    wm transient $w .
+    wm resizable $w 0 0
+    ttk::frame $w.f -padding 12
+    ttk::label $w.f.l -text "Abrir \"[file tail $dir]\" em qual janela?"
+    set cur $::qc::cfg(folder)
+    set det [expr {$cur ne ""
+        ? "Nesta janela, os arquivos de \"[file tail $cur]\" são fechados."
+        : "Os arquivos abertos continuam nesta janela."}]
+    ttk::label $w.f.d -text $det -foreground $::qc::C(uifg)
+    ttk::frame $w.f.b
+    ttk::button $w.f.b.same -text "Nesta janela" -command {set ::qc::askDone same}
+    ttk::button $w.f.b.new -text "Nova janela" -command {set ::qc::askDone new}
+    ttk::button $w.f.b.c -text Cancelar -command {set ::qc::askDone ""}
+    pack $w.f -fill both -expand 1
+    pack $w.f.l -anchor w
+    pack $w.f.d -anchor w -pady {4 10}
+    pack $w.f.b -anchor e
+    pack $w.f.b.c $w.f.b.new $w.f.b.same -side right -padx {6 0}
+    bind $w <Return> {set ::qc::askDone same}
+    bind $w <Escape> {set ::qc::askDone ""}
+    wm protocol $w WM_DELETE_WINDOW {set ::qc::askDone ""}
+    wm geometry $w +[expr {[winfo rootx .] + 200}]+[expr {[winfo rooty .] + 120}]
+    set ::qc::askDone ""
+    focus $w.f.b.same
+    catch {grab $w}
+    tkwait variable ::qc::askDone
+    set res $::qc::askDone
+    destroy $w
+    return $res
+}
+
+# Abre outra instância do editor com a pasta dir.
+proc qc::newWindow {dir} {
+    variable cfg
+    # a nova instância lê a configuração: grava o estado atual antes
+    saveCfg
+    if {[catch {exec [info nameofexecutable] $::qc::scriptPath $dir &} err]} {
+        treeError "Não foi possível abrir uma nova janela." $err
+        return
+    }
+    addRecentDir $dir
+    set ::qc::status "Pasta aberta em nova janela: $dir"
 }
 
 # Relê a pasta, mantendo abertas as subpastas que estavam abertas.
@@ -1901,7 +2168,7 @@ proc qc::compileLang {} {
     set g 1
     set tags {}
     foreach {tag re} [dict get $d tokens] {
-        if {[catch {regexp -about $re} ab]} {
+        if {[catch {regexp -about -- $re} ab]} {
             conAppend "Regex inválida em [lget name] ($tag): $ab\n" stderr
             continue
         }
@@ -1937,6 +2204,17 @@ proc qc::compileLang {} {
     dict lappend H(sub) comment $todoRe todo \
         "${todoRe}(?:\[^\n*|-\]|\\*(?!\[/)\])|\\|(?!#)|-(?!->))*"
     set H(wordHook) [hook wordTag]
+    # tokens com outra linguagem dentro (hook embed: CSS/JS no HTML...)
+    set H(embed) [dict get $d embed]
+    set H(embedHook) [expr {[llength $H(embed)] ? [hook embed] : ""}]
+    # (tags de todas as linguagens: a de dentro pode ter estilos próprios)
+    set langStyles {}
+    if {$H(embedHook) ne ""} {
+        foreach id $::qc::langs {
+            set langStyles [dict merge $langStyles [lget styles $id]]
+        }
+        lappend tags {*}[dict keys [dict merge $S $langStyles]]
+    }
     set H(rainbow) [expr {[dict get $d rainbow] ? [llength $::qc::rainbow] : 0}]
     # grupos do token string, se ele só vale no início de uma palavra
     set H(qws) {}
@@ -1965,7 +2243,7 @@ proc qc::compileLang {} {
     set TB($ed,hltags) $tags
     set H(subtags) [lsort -unique $subtags]
 
-    set styles [dict merge $S $rbStyles [dict get $d styles]]
+    set styles [dict merge $S $rbStyles $langStyles [dict get $d styles]]
     foreach t $tags {
         set opts {}
         if {[dict exists $styles $t]} {
@@ -2248,6 +2526,17 @@ proc qc::highlight {{mode full}} {
                 lappend rng($tag) $cl.[expr {$a - $cs}] $cl.[expr {$z + 1 - $cs}]
             } else {
                 lappend rng($tag) [hlIdx $ws $sl $ns $a] [hlIdx $ws $sl $ns [expr {$z + 1}]]
+            }
+            # outra linguagem dentro do token: faixas {tag início fim} do hook
+            if {$H(embedHook) ne "" && $tag in $H(embed)} {
+                if {![catch {$H(embedHook) $tag [string range $txt $a $z]} ems]} {
+                    foreach em $ems {
+                        lassign $em et ia ie
+                        if {![info exists rng($et)] || $ie <= $ia} {continue}
+                        lappend rng($et) [hlIdx $ws $sl $ns [expr {$a + $ia}]] \
+                            [hlIdx $ws $sl $ns [expr {$a + $ie}]]
+                    }
+                }
             }
             # sub-destaques (ex.: interpolação em strings)
             if {[dict exists $H(sub) $tag]} {
@@ -3617,6 +3906,7 @@ proc qc::selLines {} {
 }
 
 proc qc::indentStr {} {
+    if {[lget useTabs]} {return \t}
     return [string repeat " " [lget indent]]
 }
 
@@ -3871,7 +4161,7 @@ proc qc::deleteFwd {} {
 
 namespace eval qc {
     variable AC ;# popup: on, start (índice do início da palavra)...
-    array set AC {on 0 start "" items {} after "" buf {} kw {} proj {}}
+    array set AC {on 0 start "" items {} after "" buf {} kw {} proj {} mem {}}
     variable PX ;# PX(<arquivo>) = {mtime ext palavras}
     array set PX {}
     variable PW ;# PW(<ext>,<palavra>) = nº de arquivos com ela
@@ -3896,7 +4186,7 @@ proc qc::acWordRe {{id ""}} {
 # começar por dígito).
 proc qc::acExtract {text {re ""}} {
     if {$re eq ""} {set re [acWordRe]}
-    set n [expr {[lindex [regexp -about $re] 0] + 1}]
+    set n [expr {[lindex [regexp -about -- $re] 0] + 1}]
     set all [regexp -all -inline -- $re $text]
     set out {}
     for {set i 0} {$i < [llength $all]} {incr i $n} {
@@ -3966,7 +4256,7 @@ proc qc::acIndex {w {max 0}} {
     }
     set new {}
     if {$last >= $first} {
-        set n [expr {[lindex [regexp -about $re] 0] + 1}]
+        set n [expr {[lindex [regexp -about -- $re] 0] + 1}]
         set lines [split [$w get $first.0 "$last.0 lineend"] \n]
         if {![llength $lines]} {set lines [list ""]} ;# uma linha vazia
         foreach line $lines {
@@ -4004,6 +4294,9 @@ proc qc::acPrefix {} {
 }
 
 # Junta as fontes de sugestão ao abrir o popup (o filtro reaproveita).
+# O hook acMembers da linguagem recebe o texto da linha antes da palavra e
+# devolve os membros possíveis (ex.: depois de "fmt." no Go, "p->" no C);
+# se houver, só eles são sugeridos.
 proc qc::acPool {} {
     variable AC
     variable ed
@@ -4011,12 +4304,23 @@ proc qc::acPool {} {
     variable cfg
     variable PS
     variable TB
+    set AC(mem) {}
+    set h [hook acMembers]
+    if {$h ne ""} {
+        if {[catch {$h [$ed get "$AC(start) linestart" $AC(start)]} mem]} {
+            set mem {}
+        }
+        if {[llength $mem]} {
+            set AC(mem) $mem
+            return
+        }
+    }
     set re [acWordRe]
     acIndex $ed
     set buf [dict keys $TB($ed,acct)]
     # sem a palavra que está sendo digitada (se só existe ali)
     set col [lindex [split [$ed index insert] .] 1]
-    set n [expr {[lindex [regexp -about $re] 0] + 1}]
+    set n [expr {[lindex [regexp -about -- $re] 0] + 1}]
     set all [regexp -all -inline -indices -- $re [$ed get "insert linestart" "insert lineend"]]
     for {set i 0} {$i < [llength $all]} {incr i $n} {
         lassign [lindex $all $i] a b
@@ -4055,7 +4359,8 @@ proc qc::acFilter {} {
     set g [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} $p]*
     set exact {}
     set rest {}
-    foreach src {buf kw proj} {
+    set srcs [expr {[llength $AC(mem)] ? "mem" : {buf kw proj}}]
+    foreach src $srcs {
         foreach w [lsearch -all -inline -glob -nocase $AC($src) $g] {
             if {$w eq $p || [info exists seen($w)]} {continue}
             set seen($w) 1
@@ -4201,13 +4506,35 @@ proc qc::acAfterKey {K A s} {
     if {[llength $::qc::mcur]} {acHide; return}
     if {$s & 0x0C} {return}
     set typed [expr {$A ne "" && [string is print $A]}]
+    # hook charTyped: reage ao caractere digitado (ex.: fechar a tag no
+    # HTML); 1 = tratado
+    set h [hook charTyped]
+    if {$typed && $h ne ""} {
+        if {[catch {$h $A} r]} {
+            set r 0
+        }
+        if {$r eq "1"} {
+            acHide
+            return
+        }
+    }
+    # "." ou "->" (acTrigger da linguagem) com membros conhecidos (hook
+    # acMembers): abre a lista na hora
+    set trig [expr {$typed && [hook acMembers] ne ""
+        && [regexp -- [lget acTrigger] [$::qc::ed get "insert linestart" insert]]}]
     if {$AC(on)} {
         if {$typed || $K in {BackSpace Delete}} {
             if {[acPrefix] eq ""} {acHide} else {acFilter}
         }
-        return
+        if {$AC(on) || !$trig} {return}
     }
     if {!$cfg(autocomp) || !$typed} {return}
+    if {$trig && ![inLiteral "insert -1c"]} {
+        set AC(start) [$::qc::ed index insert]
+        acPool
+        if {[llength $AC(mem)]} {acFilter}
+        return
+    }
     set p [acPrefix]
     if {[string length $p] < 3 || [string index $p end] ne $A} {return}
     if {[inLiteral "insert -[string length $p]c"]} {return}
@@ -4380,7 +4707,7 @@ proc qc::defRegexes {id} {
     lappend res {*}[lget defPatterns $id]
     set out {}
     foreach re $res {
-        if {[catch {regexp -about $re} ab] || [lindex $ab 0] < 1} {continue}
+        if {[catch {regexp -about -- $re} ab] || [lindex $ab 0] < 1} {continue}
         lappend out $re [expr {[lindex $ab 0] + 1}]
     }
     # palavras-chave não são nomes de definição (builtins podem ser)
@@ -4406,6 +4733,7 @@ proc qc::defsIn {text id {qual 0}} {
     lassign [defRegexes $id] res kw cpre cend
     if {![llength $res]} {return {}}
     set qh [expr {$qual ? [hook defQual $id] : ""}]
+    set sh [hook sigMore $id]
     set dstr [lget docString $id]
     set lines [split $text \n]
     set starts {}
@@ -4429,6 +4757,8 @@ proc qc::defsIn {text id {qual 0}} {
             if {$q eq ""} {continue}
         }
         lassign [defSig $lines $L $col] sig E
+        # hook sigMore: estende a assinatura (ex.: campos de um struct)
+        if {$sh ne ""} {lassign [$sh $lines $L $col $sig $E] sig E}
         set post [expr {$dstr ? [defDocString $lines $E] : {}}]
         lappend out [list $key [expr {$L + 1}] $col $sig \
             [defDoc $lines $L $cpre $cend] $post $q]
@@ -4573,14 +4903,20 @@ proc qc::defForget {f} {
 
 # Definições de name: aba ativa, outras abas da mesma linguagem e arquivos
 # da pasta. Cada item: {arquivo editor nome linha coluna texto doc}
-# (editor = "" para arquivo que não está aberto).
-proc qc::findDefs {name} {
+# (editor = "" para arquivo que não está aberto). at = início do nome no
+# editor ativo: o hook defsAt da linguagem pode responder pelo contexto
+# (ex.: "pacote.Nome" no Go); "-" = busca normal.
+proc qc::findDefs {name {at ""}} {
     variable DX
     variable DN
     variable PS
     variable cfg
     variable TB
     set id $::qc::lang
+    if {$at ne ""} {
+        set h [hook defsAt $id]
+        if {$h ne "" && ![catch {$h $name $at} r] && $r ne "-"} {return $r}
+    }
     set key [defKey $name]
     set out {}
     set open {}
@@ -4790,7 +5126,7 @@ proc qc::goToDefinition {{idx insert}} {
         return
     }
     lassign $wd name a
-    set all [findDefs $name]
+    set all [findDefs $name $a]
     set others [defsElsewhere $all $a]
     set defs [defsWithSource $others]
     if {![llength $defs]} {
@@ -4814,6 +5150,49 @@ proc qc::goToDefinition {{idx insert}} {
         if {[string length $txt] > 70} {set txt "[string range $txt 0 68]…"}
         $m add command -label "[defLabel $d]   $txt" -command [list qc::gotoDef $d]
     }
+    set bb [$ed bbox $a]
+    if {![llength $bb]} {set bb {0 0 0 0}}
+    tk_popup $m [expr {[winfo rootx $ed] + [lindex $bb 0]}] \
+        [expr {[winfo rooty $ed] + [lindex $bb 1] + [lindex $bb 3]}]
+}
+
+# Ctrl+F12: campos e métodos do tipo do nome no cursor (hook typeMembers da
+# linguagem: {título {{rótulo definição} ...}}), num menu para ir até eles.
+proc qc::typeMembers {} {
+    variable ed
+    focus $ed
+    set h [hook typeMembers]
+    if {$h eq ""} {
+        set ::qc::status "[lget name]: membros do tipo não disponíveis"
+        return
+    }
+    set wd [wordAt insert]
+    if {![llength $wd]} {
+        set ::qc::status "Nenhum nome no cursor"
+        return
+    }
+    lassign $wd name a
+    set ::qc::status "Procurando membros de $name…"
+    update idletasks
+    if {[catch {$h $name $a} res] || ![llength [lindex $res 1]]} {
+        set ::qc::status "Tipo de $name não identificado (ou sem campos/métodos)"
+        return
+    }
+    lassign $res title items
+    set m .defpop
+    destroy $m
+    menu $m -tearoff 0
+    $m add command -label "$title — [llength $items] membros" -state disabled
+    $m add separator
+    set i 0
+    foreach it $items {
+        lassign $it lbl d
+        if {[string length $lbl] > 100} {set lbl "[string range $lbl 0 98]…"}
+        set cb [expr {$i > 0 && $i % 40 == 0}]
+        $m add command -label $lbl -command [list qc::gotoDef $d] -columnbreak $cb
+        incr i
+    }
+    set ::qc::status "$title: [llength $items] membros"
     set bb [$ed bbox $a]
     if {![llength $bb]} {set bb {0 0 0 0}}
     tk_popup $m [expr {[winfo rootx $ed] + [lindex $bb 0]}] \
@@ -4943,11 +5322,13 @@ proc qc::unusedFind {w} {
     # definições por nome
     set defs [dict create]
     set seen {}
+    # hook unusedSkip: nomes que não devem ser julgados (ex.: exportados)
+    set uh [hook unusedSkip $id]
     foreach {raw a} $cands {
         set key [defKey $raw]
         if {
             [string length $key] < 3 || [dict exists $kw $key] || $key in $unusedSkip
-            || [dict exists $seen $a]
+            || [dict exists $seen $a] || ($uh ne "" && [$uh $key])
         } {continue}
         dict set seen $a 1
         dict lappend defs $key [list $raw $a]
@@ -5106,7 +5487,7 @@ proc qc::defsForWord {wd} {
     lassign $wd name a
     if {[inLiteral $a]} {return {}}
     foreach t [$::qc::ed tag names $a] {if {$t in {keyword var}} {return {}}}
-    return [defsElsewhere [findDefs $name] $a]
+    return [defsElsewhere [findDefs $name $a] $a]
 }
 
 proc qc::hoverSched {w x y {state 0}} {
@@ -5223,6 +5604,15 @@ proc qc::tipShow {w wd x y} {
     }
     if {[llength $defs] > $n} {
         $t.t insert end "+[expr {[llength $defs] - $n}] outras (F12 para escolher)\n" loc
+    }
+    # hook tipExtra: linhas a mais para a 1ª definição (ex.: métodos de um
+    # tipo), pares {tag texto} com tag loc, doc ou sig
+    set h [hook tipExtra]
+    if {$h ne "" && ![catch {$h [lindex $defs 0]} extra]} {
+        foreach {tg tx} $extra {
+            if {[string length $tx] > 120} {set tx "[string range $tx 0 118]…"}
+            $t.t insert end "$tx\n" $tg
+        }
     }
     if {"unused" in [::qc::_edw tag names $a]} {
         $t.t insert end "Não usada (nem neste arquivo, nem nas abas e na pasta)\n" loc
@@ -5971,7 +6361,10 @@ proc qc::detectVersion {} {
     variable lang
     set rn [currentRunner]
     if {$rn eq ""} {
-        set ::qc::interp [expr {[hook run] ne "" ? "Ctrl+R: pré-visualizar" : "sem interpretador"}]
+        set ::qc::interp [expr {
+            [lget runHint] ne "" ? [lget runHint]
+            : [hook run] ne "" ? "Ctrl+R: pré-visualizar" : "sem interpretador"
+        }]
         return
     }
     set key $lang,[dict get $rn name]
@@ -6183,6 +6576,7 @@ proc qc::edFocus {w} {
 }
 
 proc qc::onModified {w} {
+    if {[$w edit modified]} {set ::qc::TB($w,preview) 0}
     if {$w eq $::qc::ed} {updateTitle} else {drawTabs; floatTitle $w}
 }
 
@@ -6608,6 +7002,25 @@ proc qc::freshTab {} {
     return $w
 }
 
+# Aba de pré-visualização reaproveitável: na barra principal e sem alterações.
+proc qc::previewTab {} {
+    foreach w [dockedTabs] {
+        if {[info exists ::qc::TB($w,preview)] && $::qc::TB($w,preview)
+            && ![$w edit modified]} {
+            return $w
+        }
+    }
+    return ""
+}
+
+# A aba deixa de ser pré-visualização (fica aberta).
+proc qc::pinTab {w} {
+    if {[info exists ::qc::TB($w,preview)] && $::qc::TB($w,preview)} {
+        set ::qc::TB($w,preview) 0
+        drawTabs
+    }
+}
+
 proc qc::tabForFile {path} {
     foreach w $::qc::tabs {
         if {$path ne "" && $::qc::TB($w,file) eq $path} {return $w}
@@ -6629,6 +7042,7 @@ proc qc::closeTab {w} {
     set docked [dockedTabs]
     if {$host eq ".pw.ed" && [llength $docked] == 1} {
         activateTab $w
+        set TB($w,preview) 0
         variable file ""
         setContent ""
         set ::qc::status "Arquivo fechado"
@@ -6687,6 +7101,8 @@ proc qc::gotoTabLine {w line col} {
 
 proc qc::buildTabBar {c} {
     variable C
+    # nome da aba de pré-visualização (em itálico)
+    catch {font create QcTabPv {*}[font actual TkDefaultFont] -slant italic}
     set h [expr {[font metrics TkDefaultFont -linespace] + 12}]
     canvas $c -height $h -background $C(trough) -highlightthickness 0 -bd 0 \
         -xscrollincrement 24
@@ -6851,8 +7267,9 @@ proc qc::drawTabs {} {
         set fg [expr {$act ? "#e0e0e0" : "#8a8a8a"}]
         set mod [$w edit modified]
         set cy [expr {$h / 2 + 1}]
+        set pv [expr {[info exists TB($w,preview)] && $TB($w,preview)}]
         set tt [$c create text [expr {$x + 12}] $cy -anchor w -text $name \
-            -fill $fg -font TkDefaultFont -tags [list tab$n]]
+            -fill $fg -font [expr {$pv ? "QcTabPv" : "TkDefaultFont"}] -tags [list tab$n]]
         set tx [lindex [$c bbox $tt] 2]
         # O botão de fechar recebe os eventos por uma área fixa; o glifo fica
         # "disabled" (fora da detecção do mouse). ● é mais largo que ×: se o
@@ -6875,6 +7292,7 @@ proc qc::drawTabs {} {
         $c raise $tt
         lappend ::qc::TBX [list $w $x $x1]
         $c bind tab$n <1> [list qc::tabPress $w %x]
+        $c bind tab$n <Double-1> [list qc::pinTab $w]
         $c bind tab$n <2> [list qc::closeTab $w]
         $c bind tab$n <3> [list qc::tabMenu $w %X %Y]
         $c bind tab$n <Enter> [list qc::setStatus $f]
@@ -7034,19 +7452,20 @@ proc qc::langAlias {id} {
     return $id
 }
 
-proc qc::openFile {{path ""}} {
+# preview=1 (clique no painel de arquivos): abre numa aba de pré-visualização,
+# como no Sublime. Ela é reaproveitada pelo próximo arquivo aberto assim, a
+# menos que tenha sido modificada ou fixada (duplo clique na aba ou na árvore).
+proc qc::openFile {{path ""} {preview 0}} {
     variable cfg
     if {$path eq ""} {
-        set opts [list -parent . -title "Abrir" -filetypes [fileTypes]]
-        if {$cfg(lastdir) ne "" && [file isdirectory $cfg(lastdir)]} {
-            lappend opts -initialdir $cfg(lastdir)
-        }
-        set path [tk_getOpenFile {*}$opts]
+        set dir [expr {$cfg(lastdir) ne "" && [file isdirectory $cfg(lastdir)] ? $cfg(lastdir) : [pwd]}]
+        set path [chooseFile "Abrir" $dir]
         if {$path eq ""} {return}
     }
     # já aberto: só muda para a aba dele
     set w [tabForFile [file normalize $path]]
     if {$w ne ""} {
+        if {!$preview} {pinTab $w}
         activateTab $w
         return
     }
@@ -7056,7 +7475,9 @@ proc qc::openFile {{path ""}} {
         return
     }
     if {[string index $data end] eq "\n"} {set data [string range $data 0 end-1]}
-    freshTab
+    set pv [expr {$preview ? [previewTab] : ""}]
+    if {$pv ne ""} {activateTab $pv} else {freshTab}
+    set ::qc::TB($::qc::ed,preview) $preview
     variable file [file normalize $path]
     set cfg(lastdir) [file dirname $file]
     set id [langForFile $file $data]
@@ -7131,6 +7552,7 @@ proc qc::saveTo {path {w ""}} {
         return 0
     }
     set TB($w,file) $path
+    set TB($w,preview) 0
     set TB($w,sig) [fileSig $path]
     gitRefresh $w
     set cfg(lastdir) [file dirname $path]
@@ -7165,7 +7587,7 @@ proc qc::updateFmtSaveMenu {} {
     set i [$m index "Verificar ao salvar"]
     if {![info exists ::qc::cfg(lintsave.$::qc::lang)]} {set ::qc::cfg(lintsave.$::qc::lang) 1}
     $m entryconfigure $i -variable ::qc::cfg(lintsave.$::qc::lang) \
-        -state [expr {[llength [lget linters]] ? "normal" : "disabled"}]
+        -state [expr {[llength [lget linters]] || [hook lint] ne "" ? "normal" : "disabled"}]
 }
 
 # Reformata o editor w com o formatador interno da linguagem dele, se a
@@ -7174,7 +7596,7 @@ proc qc::updateFmtSaveMenu {} {
 proc qc::formatOnSave {w} {
     set id [expr {[info exists ::qc::TB($w,lang)] ? $::qc::TB($w,lang) : $::qc::lang}]
     if {[lcfg fmtsave $id] ne "1"} {return ""}
-    if {$w eq $::qc::ed && [currentTool formatters] ne ""} {return ""}
+    if {$w eq $::qc::ed && [extTool formatters] ne ""} {return ""}
     set h [hook reformat $id]
     if {$h eq ""} {return ""}
     set old [$w get 1.0 end-1c]
@@ -7191,7 +7613,7 @@ proc qc::formatOnSave {w} {
 # ferramenta externa de formatação, se a opção estiver ligada.
 proc qc::fmtAfterSave {ok} {
     if {!$ok} {return $ok}
-    if {[lcfg fmtsave] eq "1" && [currentTool formatters] ne ""} {
+    if {[lcfg fmtsave] eq "1" && [extTool formatters] ne ""} {
         formatCode 1
     }
     # com formatação em andamento, a verificação roda no fim dela (formatDone)
@@ -7201,7 +7623,7 @@ proc qc::fmtAfterSave {ok} {
 
 # Verificar ao salvar (cfg(lintsave.<lang>), ligado por padrão).
 proc qc::lintAfterSave {} {
-    if {[lcfg lintsave] eq "1" && [currentTool linters] ne ""} {lint 1}
+    if {[lcfg lintsave] eq "1" && ([currentTool linters] ne "" || [hook lint] ne "")} {lint 1}
 }
 
 # --- arquivos alterados fora do editor ---------------------------------------
@@ -8484,8 +8906,7 @@ proc qc::diffWithFile {} {
     variable TB
     set w $::qc::ed
     set f $TB($w,file)
-    set p [tk_getOpenFile -parent . -title "Comparar com…" \
-        -initialdir [expr {$f ne "" ? [file dirname $f] : [pwd]}]]
+    set p [chooseFile "Comparar com…" [expr {$f ne "" ? [file dirname $f] : [pwd]}]]
     if {$p eq ""} {return}
     set p [file normalize $p]
     set o [tabForFile $p]
@@ -8897,7 +9318,7 @@ namespace eval qc {
 proc qc::rnScan {data name re} {
     set out {}
     set n [string length $name]
-    set g [expr {[lindex [regexp -about $re] 0] + 1}]
+    set g [expr {[lindex [regexp -about -- $re] 0] + 1}]
     set qn ::$name
     set ln 0
     foreach line [split $data \n] {
@@ -9967,7 +10388,7 @@ proc qc::ffRun {} {
         return
     }
     set FF(re) $p
-    set FF(step) [expr {[lindex [regexp -about $p] 0] + 1}]
+    set FF(step) [expr {[lindex [regexp -about -- $p] 0] + 1}]
     set FF(sregex) $FF(regex)
     # máscara: padrões separados por espaço/vírgula; "!" exclui
     set inc {}
@@ -10611,7 +11032,7 @@ proc qc::errPats {patterns name} {
     set fre "(?:\[^\\s:(\"'\]*\[/\\\\\])?[reQuote $name]"
     foreach p $patterns {
         set p [string map [list %F $fre] $p]
-        if {![catch {regexp -about $p} ab]} {lappend pats $p [lindex $ab 0]}
+        if {![catch {regexp -about -- $p} ab]} {lappend pats $p [lindex $ab 0]}
     }
     return $pats
 }
@@ -10690,6 +11111,10 @@ proc qc::run {selOnly} {
             %--A {if {[llength $pargs]} {lappend cmd -- {*}$pargs}}
             default {lappend cmd $a}
         }
+    }
+    set h [hook command]
+    if {$h ne ""} {
+        set cmd [$h [expr {$selOnly ? "runsel" : "run"}] $rn $cmd $script $wd]
     }
 
     lassign [chan pipe] er ew
@@ -11071,6 +11496,17 @@ proc qc::currentTool {kind} {
     return $first
 }
 
+# Ferramenta externa a usar: a corrente ou, se ela não estiver instalada e
+# a linguagem tiver uma embutida (hook reformat/lint), "" (usa a embutida).
+proc qc::extTool {kind} {
+    set t [currentTool $kind]
+    if {$t ne "" && [toolExe $t] eq ""} {
+        set h [hook [expr {$kind eq "formatters" ? "reformat" : "lint"}]]
+        if {$h ne ""} {return ""}
+    }
+    return $t
+}
+
 proc qc::toolGet {t key {def ""}} {
     return [expr {[dict exists $t $key] ? [dict get $t $key] : $def}]
 }
@@ -11168,6 +11604,9 @@ proc qc::toolCmd {t exe path wd} {
             default {lappend cmd [string map $map $a]}
         }
     }
+    # hook command: ajusta a linha de comando (ex.: overlay do Go)
+    set h [hook command]
+    if {$h ne ""} {set cmd [$h tool $t $cmd $path $wd]}
     return $cmd
 }
 
@@ -11325,7 +11764,11 @@ proc qc::lint {{onSave 0}} {
         if {!$onSave} {set ::qc::status "Já existe uma verificação em andamento"}
         return
     }
-    set t [currentTool linters]
+    set t [extTool linters]
+    if {$t eq "" && [hook lint] ne ""} {
+        lintBuiltin $onSave
+        return
+    }
     if {$t eq ""} {
         if {!$onSave} {set ::qc::status "[lget name]: nenhum verificador (linter) disponível"}
         return
@@ -11346,6 +11789,34 @@ proc qc::lint {{onSave 0}} {
         set ::qc::status "Verificando…"
     }
     toolExec [toolCmd $t $exe $path $wd] $wd qc::lintDone
+}
+
+# Verificador embutido (hook lint: texto -> lista {linha coluna mensagem
+# aviso?}), com a mesma saída das ferramentas externas.
+proc qc::lintBuiltin {onSave} {
+    variable ed
+    variable LT
+    set t [dict create name builtin label "verificação embutida" args {} \
+        errPatterns {{%F:([0-9]+):([0-9]+):}} warnRe {^\S+:[0-9]+:[0-9]+: aviso:}]
+    set code [$ed get 1.0 end-1c]
+    toolSetup ::qc::LT lint $t $code
+    set LT(save) $onSave
+    set LT(saved) $::qc::status
+    foreach tg {errline warnline} {$ed tag remove $tg 1.0 end}
+    clearLineMsgs $ed
+    if {!$onSave} {toolHeader Verificando ::qc::LT}
+    if {[catch {[hook lint] $code} probs]} {
+        set probs [list [list 1 1 "erro interno: $probs"]]
+    }
+    set out {}
+    set bad 0
+    foreach p $probs {
+        lassign $p l c msg warn
+        if {$warn eq ""} {set warn 0}
+        if {!$warn} {set bad 1}
+        append out "$LT(name):$l:$c: [expr {$warn ? "aviso" : "erro"}]: $msg\n"
+    }
+    lintDone [expr {$bad ? 1 : 0}] $out ""
 }
 
 proc qc::lintDone {code out err} {
@@ -11393,7 +11864,7 @@ proc qc::formatCode {{onSave 0}} {
         return
     }
     set code [$ed get 1.0 end-1c]
-    set t [currentTool formatters]
+    set t [extTool formatters]
     if {$t eq ""} {
         set h [hook reformat]
         if {$h eq ""} {
@@ -11807,6 +12278,7 @@ proc qc::showShortcuts {} {
                 "Ctrl+G / Ctrl+L"        "Ir para linha"
                 "Ctrl+Shift+L"           "Listar TODOs/FIXMEs"
                 "F12 / Alt+←"            "Ir para definição / Voltar"
+                "Ctrl+F12"               "Membros do tipo (campos e métodos)"
                 "Shift+F6"               "Renomear símbolo em todos os arquivos"
                 "Ctrl+P / Ctrl+Shift+N"  "Ir para arquivo (nome:linha, @símbolo)"
                 "Ctrl+Alt+N"             "Ir para símbolo"
@@ -12632,7 +13104,7 @@ proc qc::md::hlSpec {id} {
     set specs {}
     set g 1
     foreach {tag re} [dict get $d tokens] {
-        if {[catch {regexp -about $re} ab]} {continue}
+        if {[catch {regexp -about -- $re} ab]} {continue}
         set n [lindex $ab 0]
         lappend parts "($re)"
         lappend specs [list $tag $g [expr {$n > 0}]]
@@ -12655,6 +13127,8 @@ proc qc::md::hlCode {id text} {
     if {[dict get $H specs] eq ""} {return {}}
     set nf [dict get $H nf]
     set words [dict get $H words]
+    set emb [::qc::lget embed $id]
+    set eh [expr {[llength $emb] ? [::qc::hook embed $id] : ""}]
     set out {}
     set defNext 0
     set m [regexp -all -inline -indices -- [dict get $H re] $text]
@@ -12693,7 +13167,45 @@ proc qc::md::hlCode {id text} {
         } else {
             set defNext 0
         }
+        if {$eh ne "" && $tag in $emb} {
+            # outra linguagem dentro do token (hook embed)
+            # (faixas sem sobreposição: as de dentro de outra ficam de fora)
+            if {![catch {$eh $tag [string range $text $a $z]} ems]} {
+                set last 0
+                foreach em [lsort -integer -index 1 $ems] {
+                    lassign $em et ia ie
+                    if {$ia < $last || $ie <= $ia} {continue}
+                    set last $ie
+                    lappend out [list $et [expr {$a + $ia}] [expr {$a + $ie}]]
+                }
+            }
+            continue
+        }
         lappend out [list $tag $a [expr {$z + 1}]]
+    }
+    return $out
+}
+
+# Destaque de um trecho em outra linguagem (para o hook embed): faixas
+# {tag início fim} (fim exclusivo, deslocadas de base), com os
+# sub-destaques da linguagem (ex.: interpolação em strings). Linguagem
+# não registrada: nada.
+proc qc::embedLex {id text {base 0}} {
+    if {$id ni $::qc::langs || $text eq ""} {return {}}
+    set sub [lget sub $id]
+    set out {}
+    foreach r [md::hlCode $id $text] {
+        lassign $r t a e
+        lappend out [list $t [expr {$a + $base}] [expr {$e + $base}]]
+        if {![dict exists $sub $t]} {continue}
+        set str [string range $text $a $e-1]
+        foreach {cond st sre} [dict get $sub $t] {
+            if {![regexp -- $cond $str]} {continue}
+            foreach sr [regexp -all -inline -indices -- $sre $str] {
+                lassign $sr ia iz
+                lappend out [list $st [expr {$a + $ia + $base}] [expr {$a + $iz + 1 + $base}]]
+            }
+        }
     }
     return $out
 }
@@ -15763,10 +16275,14 @@ proc qc::main {argv} {
     if {$id eq "" || $id ni $langs} {set id [langAlias $cfg(lang)]}
     if {$id eq "" || $id ni $langs} {set id [lindex $langs 0]}
     setLang $id
+    # pasta na linha de comando (também "Nova janela"): começa sem as abas
+    # da última sessão, que eram de outra pasta
+    set fromDir 0
     if {$path ne "" && [file isdirectory $path]} {
         set cfg(folder) [file normalize $path]
         set cfg(sidebar) 1
         set path ""
+        set fromDir 1
     }
     if {$cfg(sidebar) && $cfg(folder) ne "" && [file isdirectory $cfg(folder)]} {
         openFolder $cfg(folder)
@@ -15775,6 +16291,8 @@ proc qc::main {argv} {
     }
     if {$path ne ""} {
         openFile $path
+    } elseif {$fromDir} {
+        set ::qc::status ""
     } else {
         # reabre as abas da última sessão
         set cur $cfg(tabcur)
