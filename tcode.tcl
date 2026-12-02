@@ -1932,6 +1932,116 @@ proc qc::projectFile {} {
     return ""
 }
 
+# Variáveis de ambiente do repositório: .tcode-env, procurado subindo a
+# partir da pasta de trabalho. É relido a cada execução (programa, comando
+# do projeto, linter, formatador, terminal), então editar o arquivo vale
+# na próxima execução. Formato (como um .env):
+#   # comentário
+#   JAVA_HOME=/opt/jdk-21
+#   export PATH=$JAVA_HOME/bin:$PATH
+#   MSG="com espaços e ${HOME}"     (aspas duplas: expande $VAR e \n \t \" \\)
+#   LITERAL='sem $expansão'         (aspas simples: literal)
+set qc::envName .tcode-env
+
+proc qc::envFile {dir} {
+    if {$dir eq ""} {return ""}
+    set d [file normalize $dir]
+    while 1 {
+        set f [file join $d $::qc::envName]
+        if {[file isfile $f]} {return $f}
+        set up [file dirname $d]
+        if {$up eq $d} {return ""}
+        set d $up
+    }
+}
+
+# Pasta de referência quando não há outra: a do arquivo atual, a pasta
+# aberta ou a pasta corrente.
+proc qc::envDir {} {
+    if {$::qc::file ne ""} {return [file dirname [file normalize $::qc::file]]}
+    if {$::qc::cfg(folder) ne ""} {return $::qc::cfg(folder)}
+    return [pwd]
+}
+
+# Expande $VAR e ${VAR} com o ambiente em vars (dict) ou ::env.
+proc qc::envExpand {s vars} {
+    set out ""
+    while {[regexp -indices {\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))} $s m a b]} {
+        append out [string range $s 0 [lindex $m 0]-1]
+        set r [expr {[lindex $a 0] >= 0 ? $a : $b}]
+        set n [string range $s {*}$r]
+        if {[dict exists $vars $n]} {
+            append out [dict get $vars $n]
+        } elseif {[info exists ::env($n)]} {
+            append out $::env($n)
+        }
+        set s [string range $s [lindex $m 1]+1 end]
+    }
+    return $out$s
+}
+
+# Lê o arquivo e retorna {nome valor ...} na ordem; linhas inválidas são
+# relatadas na barra de status e ignoradas.
+proc qc::envParse {path} {
+    set vars [dict create]
+    set bad {}
+    set n 0
+    foreach l [split [readFile $path] \n] {
+        incr n
+        set l [string trim $l]
+        if {$l eq "" || [string index $l 0] eq "#"} {continue}
+        if {![regexp {^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$} $l -> k v]} {
+            lappend bad $n
+            continue
+        }
+        set q [string index $v 0]
+        if {$q eq "'" && [regexp {^'([^']*)'\s*(?:#.*)?$} $v -> v]} {
+        } elseif {$q eq "\"" && [regexp {^"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$} $v -> v]} {
+            set v [envExpand [string map {\\n \n \\t \t \\\" \" \\\\ \\ \\$ \x00} $v] $vars]
+            set v [string map {\x00 $} $v]
+        } elseif {$q ne "'" && $q ne "\""} {
+            regsub {\s+#.*$} $v "" v
+            set v [envExpand $v $vars]
+        } else {
+            lappend bad $n
+            continue
+        }
+        dict set vars $k $v
+    }
+    if {[llength $bad]} {
+        set ::qc::status "$path: linha(s) ignorada(s): [join $bad {, }]"
+    }
+    return $vars
+}
+
+# Executa script (no contexto de quem chamou) com o ambiente acrescido do
+# .tcode-env encontrado a partir de dir; o ambiente é restaurado depois.
+# Os processos iniciados dentro do script herdam essas variáveis.
+proc qc::withEnv {dir script} {
+    if {$dir eq ""} {set dir [envDir]}
+    set f [envFile $dir]
+    if {$f eq "" || [catch {envParse $f} vars]} {
+        if {$f ne ""} {set ::qc::status "Erro ao ler $f: $vars"}
+        return [uplevel 1 $script]
+    }
+    set saved {}
+    dict for {k v} $vars {
+        lappend saved $k [info exists ::env($k)] \
+            [expr {[info exists ::env($k)] ? $::env($k) : ""}]
+        set ::env($k) $v
+    }
+    # o PATH pode ter mudado: descarta o cache do auto_execok
+    if {[dict exists $vars PATH]} {array unset ::auto_execs}
+    try {
+        return [uplevel 1 $script]
+    } finally {
+        foreach {k had v} $saved {
+            if {$had} {set ::env($k) $v} else {unset -nocomplain ::env($k)}
+        }
+        if {[dict exists $vars PATH]} {array unset ::auto_execs}
+    }
+}
+
 # Lê os comandos (dicionário nome -> comando); linhas com # são comentários.
 proc qc::projectCmds {pf} {
     set lines {}
@@ -2000,7 +2110,7 @@ proc qc::runProject {pf name} {
     lassign [chan pipe] er ew
     set old [pwd]
     catch {cd $root}
-    set rc [catch {open |[list {*}$argv 2>@ $ew] r+} fd]
+    set rc [withEnv $root {catch {open |[list {*}$argv 2>@ $ew] r+} fd}]
     cd $old
     if {$rc} {
         close $er; close $ew
@@ -6335,11 +6445,15 @@ proc qc::findExe {rn {id ""}} {
         set p [$h $rn]
         if {$p ne ""} {return $p}
     }
-    foreach n [dict get $rn exe] {
-        set p [auto_execok $n]
-        if {$p ne ""} {return $p}
-    }
-    return ""
+    # o PATH do .tcode-env vale também para achar o executável
+    return [withEnv "" {
+        set p ""
+        foreach n [dict get $rn exe] {
+            set p [auto_execok $n]
+            if {$p ne ""} {break}
+        }
+        set p
+    }]
 }
 
 # Runner corrente: o escolhido nas opções, se disponível, ou o primeiro
@@ -6390,7 +6504,7 @@ proc qc::detectVersion {} {
     set ::qc::interp "[runnerLabel $rn] …"
     set stdin [expr {[dict exists $rn versionStdin] ? [dict get $rn versionStdin] : ""}]
     set vargs [expr {[dict exists $rn version] ? [dict get $rn version] : "--version"}]
-    if {[catch {open |[list {*}$exe {*}$vargs << $stdin 2>@1] r} f]} {
+    if {[withEnv "" {catch {open |[list {*}$exe {*}$vargs << $stdin 2>@1] r} f}]} {
         set V($key) ""
         showVersion
         return
@@ -11133,7 +11247,7 @@ proc qc::run {selOnly} {
     lassign [chan pipe] er ew
     set old [pwd]
     catch {cd $wd}
-    set rc [catch {open |[list {*}$cmd 2>@ $ew] r+} fd]
+    set rc [withEnv $wd {catch {open |[list {*}$cmd 2>@ $ew] r+} fd}]
     cd $old
     if {$rc} {
         close $er; close $ew
@@ -11652,7 +11766,7 @@ proc qc::toolExec {cmd wd done} {
     lassign [chan pipe] er ew
     set old [pwd]
     catch {cd $wd}
-    set rc [catch {open |[list {*}$cmd 2>@ $ew] r+} fd]
+    set rc [withEnv $wd {catch {open |[list {*}$cmd 2>@ $ew] r+} fd}]
     cd $old
     close $ew
     if {$rc} {
@@ -12163,7 +12277,7 @@ proc qc::termStart {} {
     }
     set old [pwd]
     catch {cd $dir}
-    set rc [catch {open |[list {*}$cmd 2>@1] r} ch]
+    set rc [withEnv $dir {catch {open |[list {*}$cmd 2>@1] r} ch}]
     cd $old
     if {$rc} {
         conAppend "Erro ao abrir o terminal: $ch\n" stderr

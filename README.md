@@ -506,6 +506,26 @@ build {sbt compile}
 - Executar > Editar comandos do projeto abre o `.qconsole`, ou cria um modelo
   (com comandos sbt se houver `build.sbt`, make se houver `Makefile`).
 
+## Variáveis de ambiente do repositório (`.tcode-env`)
+
+Se existir um `.tcode-env` (procurado subindo a partir da pasta do arquivo,
+como o `.qconsole`), ele é lido antes de cada execução — arquivo, seleção,
+comandos do projeto, linter, formatador, terminal embutido e detecção de
+versão — e as variáveis valem só para esses processos (o ambiente do editor
+é restaurado em seguida). Como é relido a cada vez, editar o arquivo vale na
+próxima execução. O `PATH` definido nele também é usado para encontrar os
+executáveis.
+
+```sh
+# comentário
+JAVA_HOME=/opt/jdk-21
+export PATH=$JAVA_HOME/bin:$PATH
+MSG="aspas duplas expandem ${HOME} e \n"
+LITERAL='aspas simples: $sem expansão'
+```
+
+Linhas inválidas são ignoradas e indicadas na barra de status.
+
 ## Configuração
 
 As preferências ficam em `~/.qconsolerc` (um dicionário Tcl, gravado ao sair).
