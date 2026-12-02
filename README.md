@@ -136,6 +136,10 @@ pode ser interrompida a qualquer momento.
   Exibir > Comando do terminal… troca o emulador (`%W` = id da janela onde
   ele é embutido, `%D` = pasta; ex.: `urxvt -embed %W -cd %D`, `st -w %W`).
   Requer X11 (no Wayland funciona via XWayland)
+- Painel de arquivos: Exibir > Arquivos ocultos (.*) no painel mostra os
+  arquivos que começam com `.`, e Exibir > Esconder no painel… define o que
+  fica de fora (padrões glob pelo nome, como `.git build *.o`, ou com `/`,
+  relativos à pasta aberta, como `project/target`)
 - Comandos de projeto: um arquivo `.qconsole` na raiz do projeto define o que
   o Ctrl+Alt+R executa (ex.: `sbt run`); Ctrl+R continua executando o arquivo
   e Ctrl+Shift+R a seleção (veja abaixo)
@@ -512,19 +516,21 @@ Se existir um `.tcode-env` (procurado subindo a partir da pasta do arquivo,
 como o `.qconsole`), ele é lido antes de cada execução — arquivo, seleção,
 comandos do projeto, linter, formatador, terminal embutido e detecção de
 versão — e as variáveis valem só para esses processos (o ambiente do editor
-é restaurado em seguida). Como é relido a cada vez, editar o arquivo vale na
-próxima execução. O `PATH` definido nele também é usado para encontrar os
-executáveis.
+é restaurado em seguida). O `PATH` definido nele também é usado para
+encontrar os executáveis.
+
+O arquivo é um script `sh`, executado na pasta onde ele está com `set -a`
+(toda atribuição é exportada), então vale o que vale no shell: `` `pwd` ``,
+`$(...)`, `${VAR:-padrão}`, `if`... O resultado fica guardado até o arquivo
+mudar; erros aparecem na barra de status. (No Windows, sem `sh`, só é aceito
+`NOME=valor` com `$VAR` e aspas.)
 
 ```sh
 # comentário
 JAVA_HOME=/opt/jdk-21
 export PATH=$JAVA_HOME/bin:$PATH
-MSG="aspas duplas expandem ${HOME} e \n"
-LITERAL='aspas simples: $sem expansão'
+export CHEZSCHEMELIBDIRS=$CHEZSCHEMELIBDIRS:`pwd`/lib
 ```
-
-Linhas inválidas são ignoradas e indicadas na barra de status.
 
 ## Configuração
 

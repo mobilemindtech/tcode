@@ -130,6 +130,7 @@ namespace eval qc {
         pretty 1 mdpreview 1 mdonly 0 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
         split {} difforient horizontal diffws 0
         rulers {80 120} rulerson 1 indentguides 1
+        treehidden 1 treehide {.git .hg .svn .DS_Store __pycache__ node_modules build target dist _build}
     }
     variable T ;# terminal embutido: T(chan), T(pid), T(shown)
     array set T {}
@@ -740,6 +741,9 @@ proc qc::buildMenus {} {
         -variable ::qc::cfg(pretty) -command qc::highlight
     $m add checkbutton -label "Painel de arquivos" -accelerator Ctrl+B \
         -variable ::qc::cfg(sidebar) -command qc::applySide
+    $m add checkbutton -label "Arquivos ocultos (.*) no painel" \
+        -variable ::qc::cfg(treehidden) -command qc::refreshFolder
+    $m add command -label "Esconder no painel…" -command qc::treeHideDialog
     $m add checkbutton -label "Pré-visualização do Markdown" -accelerator Ctrl+Shift+M \
         -variable ::qc::cfg(mdpreview) -command qc::mdApply
     $m add checkbutton -label "Pré-visualização em janela própria" \
@@ -1138,13 +1142,37 @@ proc qc::treeFill {item} {
     }
 }
 
-# Lista um diretório na árvore (pastas primeiro; arquivos ocultos de fora).
+# O painel esconde o que casa com cfg(treehide): padrões glob comparados
+# com o nome (ex.: .git, *.o) ou, se tiverem /, com o caminho relativo à
+# pasta aberta (ex.: project/target). Os que começam com . só aparecem com
+# cfg(treehidden).
+proc qc::treeHidden {p} {
+    variable cfg
+    set tail [file tail $p]
+    if {!$cfg(treehidden) && [string index $tail 0] eq "."} {return 1}
+    set root [file normalize $cfg(folder)]
+    set rel [string range [file normalize $p] [string length $root]+1 end]
+    foreach g $cfg(treehide) {
+        if {[string match */* $g] ? [string match $g $rel] : [string match $g $tail]} {
+            return 1
+        }
+    }
+    return 0
+}
+
+# Lista um diretório na árvore (pastas primeiro; veja treeHidden).
 proc qc::fillDir {parent dir} {
+    variable cfg
     set t .side.t
     $t delete [$t children $parent]
     set dirs {}
     set files {}
-    foreach p [glob -nocomplain -directory $dir *] {
+    set ps [glob -nocomplain -directory $dir *]
+    if {$cfg(treehidden)} {
+        lappend ps {*}[glob -nocomplain -types hidden -directory $dir *]
+    }
+    foreach p $ps {
+        if {[file tail $p] in {. ..} || [treeHidden $p]} {continue}
         if {[file isdirectory $p]} {lappend dirs $p} else {lappend files $p}
     }
     foreach p [lsort -dictionary $dirs] {
@@ -1935,12 +1963,11 @@ proc qc::projectFile {} {
 # Variáveis de ambiente do repositório: .tcode-env, procurado subindo a
 # partir da pasta de trabalho. É relido a cada execução (programa, comando
 # do projeto, linter, formatador, terminal), então editar o arquivo vale
-# na próxima execução. Formato (como um .env):
+# na próxima execução. É um script sh (veja envLoad), por exemplo:
 #   # comentário
 #   JAVA_HOME=/opt/jdk-21
 #   export PATH=$JAVA_HOME/bin:$PATH
-#   MSG="com espaços e ${HOME}"     (aspas duplas: expande $VAR e \n \t \" \\)
-#   LITERAL='sem $expansão'         (aspas simples: literal)
+#   export CHEZSCHEMELIBDIRS=$CHEZSCHEMELIBDIRS:`pwd`/lib
 set qc::envName .tcode-env
 
 proc qc::envFile {dir} {
@@ -1980,8 +2007,10 @@ proc qc::envExpand {s vars} {
     return $out$s
 }
 
-# Lê o arquivo e retorna {nome valor ...} na ordem; linhas inválidas são
-# relatadas na barra de status e ignoradas.
+# Leitor simples (sem sh): NOME=valor, export opcional, # comentários,
+# $VAR/${VAR}, aspas duplas (com \n \t \" \\) e simples (literal).
+# Retorna {nome valor ...} na ordem; linhas inválidas são ignoradas e
+# relatadas na barra de status.
 proc qc::envParse {path} {
     set vars [dict create]
     set bad {}
@@ -2014,13 +2043,56 @@ proc qc::envParse {path} {
     return $vars
 }
 
+# Variáveis do .tcode-env: com sh disponível, o próprio sh lê o arquivo
+# (na pasta dele, com set -a), então vale tudo que vale no shell: `pwd`,
+# $(...), ${VAR:-padrão}, if... O resultado fica guardado até o arquivo
+# mudar. Sem sh (Windows), usa o leitor simples de envParse.
+proc qc::envLoad {f} {
+    variable envCache
+    if {[catch {list [file mtime $f] [file size $f]} stamp]} {return {}}
+    if {[info exists envCache($f)] && [lindex $envCache($f) 0] eq $stamp} {
+        return [lindex $envCache($f) 1]
+    }
+    if {$::tcl_platform(platform) eq "windows" || [auto_execok sh] eq ""} {
+        set vars [envParse $f]
+    } else {
+        set sc {cd "$1" || exit 1
+set -a
+. "$2" >&2 || exit 1
+printf '\036\036'
+exec awk 'BEGIN { for (k in ENVIRON) printf "%s\037%s\036", k, ENVIRON[k] }'}
+        if {[catch {exec sh -c $sc sh [file dirname $f] $f << "" 2>@1} out]} {
+            set envCache($f) [list $stamp {}]
+            set msg [string trim [regsub {child process exited abnormally$} $out ""]]
+            set ::qc::status "Erro no $f: [lindex [split $msg \n] 0]"
+            return {}
+        }
+        set i [string first \036\036 $out]
+        set msg [string trim [string range $out 0 $i-1]]
+        if {$msg ne ""} {set ::qc::status "$f: [lindex [split $msg \n] 0]"}
+        set vars [dict create]
+        foreach rec [split [string range $out $i+2 end] \036] {
+            set j [string first \037 $rec]
+            if {$j < 1} {continue}
+            set k [string range $rec 0 $j-1]
+            set v [string range $rec $j+1 end]
+            if {$k in {PWD OLDPWD SHLVL _}} {continue}
+            # só o que o arquivo criou ou mudou
+            if {[info exists ::env($k)] && $::env($k) eq $v} {continue}
+            dict set vars $k $v
+        }
+    }
+    set envCache($f) [list $stamp $vars]
+    return $vars
+}
+
 # Executa script (no contexto de quem chamou) com o ambiente acrescido do
 # .tcode-env encontrado a partir de dir; o ambiente é restaurado depois.
 # Os processos iniciados dentro do script herdam essas variáveis.
 proc qc::withEnv {dir script} {
     if {$dir eq ""} {set dir [envDir]}
     set f [envFile $dir]
-    if {$f eq "" || [catch {envParse $f} vars]} {
+    if {$f eq "" || [catch {envLoad $f} vars]} {
         if {$f ne ""} {set ::qc::status "Erro ao ler $f: $vars"}
         return [uplevel 1 $script]
     }
@@ -12324,6 +12396,44 @@ proc qc::termRestart {} {
     } else {
         showTerminal 1
     }
+}
+
+proc qc::treeHideDialog {} {
+    set w .treehide
+    if {[winfo exists $w]} {raise $w; focus $w.f.e; return}
+    toplevel $w -background $::qc::C(ui)
+    wm title $w "Esconder no painel"
+    wm transient $w .
+    ttk::frame $w.f -padding 10
+    ttk::label $w.f.l -text "Padrões separados por espaço (nomes ou globs):"
+    ttk::entry $w.f.e -width 70 -textvariable ::qc::treeHideTmp
+    ttk::label $w.f.h -style Status.TLabel -justify left -text \
+        "ex.: .git build *.o *.class    ·    com /, relativo à pasta aberta: project/target\nvazio = mostra tudo"
+    ttk::frame $w.f.b
+    ttk::button $w.f.b.ok -text OK -command qc::treeHideApply
+    ttk::button $w.f.b.no -text Cancelar -command [list destroy $w]
+    pack $w.f.b.no $w.f.b.ok -side right -padx {6 0}
+    pack $w.f -fill both -expand 1
+    pack $w.f.l -anchor w
+    pack $w.f.e -fill x -pady 4
+    pack $w.f.h -anchor w
+    pack $w.f.b -fill x -pady {8 0}
+    bind $w <Return> qc::treeHideApply
+    bind $w <Escape> [list destroy $w]
+    set ::qc::treeHideTmp [join $::qc::cfg(treehide) " "]
+    wm geometry $w +[expr {[winfo rootx .] + 200}]+[expr {[winfo rooty .] + 120}]
+    focus $w.f.e
+}
+
+proc qc::treeHideApply {} {
+    variable cfg
+    if {[catch {llength $::qc::treeHideTmp}]} {
+        set ::qc::status "Padrões inválidos (chaves ou aspas sem par)"
+        return
+    }
+    destroy .treehide
+    set cfg(treehide) [lsearch -all -inline -not -exact $::qc::treeHideTmp ""]
+    refreshFolder
 }
 
 proc qc::termDialog {} {
