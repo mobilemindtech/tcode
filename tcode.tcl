@@ -582,7 +582,7 @@ proc qc::buildUI {} {
     ttk::frame .sb
     # -width 1: mensagens longas não podem alargar a janela (evita loop com as abas)
     ttk::label .sb.msg -textvariable ::qc::status -style Status.TLabel -anchor w -width 1
-    ttk::label .sb.pos -textvariable ::qc::lncol -style Status.TLabel -width 16
+    ttk::label .sb.pos -textvariable ::qc::lncol -style Status.TLabel
     ttk::label .sb.run -textvariable ::qc::interp -style Status.TLabel
     pack .sb.run .sb.pos -side right
     pack .sb.msg -side left -fill x -expand 1
@@ -3595,6 +3595,9 @@ proc qc::updateCursor {} {
     if {[foldReveal]} {$ed see insert}
     lassign [split [$ed index insert] .] l c
     set ::qc::lncol "Ln $l, Col [expr {$c + 1}]"
+    set nsel 0
+    foreach {a b} [$ed tag ranges sel] {incr nsel [$ed count -chars $a $b]}
+    if {$nsel > 0} {append ::qc::lncol " ($nsel selecionados)"}
     ::qc::_edw tag remove curline 1.0 end
     ::qc::_edw tag add curline "insert linestart" "insert lineend +1c"
     matchBrackets
