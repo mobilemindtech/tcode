@@ -1,5 +1,0 @@
-#!/bin/zsh
-
-source ~/.zshrc
-
-tclsh ~/sources/tcl/tcode/tcode.tcl &

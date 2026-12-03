@@ -1,0 +1,17 @@
+#!/bin/zsh
+# Abre o tcode na pasta atual ou no que for passado:
+#   tcode            pasta atual (no painel de arquivos)
+#   tcode src/       outra pasta
+#   tcode main.go    um arquivo
+#   tcode -lang go   linguagem inicial (com ou sem arquivo)
+
+# variáveis do .zshrc (GOPATH, PATH...) também quando aberto fora do terminal
+source ~/.zshrc >/dev/null 2>&1
+
+TCODE=~/sources/tcl/tcode/tcode.tcl
+
+# sem argumentos: a pasta de onde foi chamado
+(( $# )) || set -- "$PWD"
+
+# solto do terminal: fechar o terminal não fecha o editor
+nohup tclsh $TCODE "$@" >/dev/null 2>&1 &!
