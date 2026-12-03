@@ -1,0 +1,9 @@
+# Configuração do tclint/tclfmt (https://github.com/nmoroze/tclint)
+#   tclint tcode.tcl          -> linter
+#   tclfmt --in-place tcode.tcl -> formatação
+
+[style]
+line-length = 120
+indent = 4
+max-blank-lines = 2
+spaces-in-braces = false

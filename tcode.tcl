@@ -5161,7 +5161,8 @@ proc qc::defsIn {text id {qual 0}} {
         lappend starts $o
         incr o [expr {[string length $ln] + 1}]
     }
-    set cands [defCands $text $id]
+    array set info {}
+    set cands [defCands $text $id info]
     set out {}
     set seen {}
     foreach {raw a} $cands {
@@ -5175,6 +5176,12 @@ proc qc::defsIn {text id {qual 0}} {
             set q [expr {$qh ne "" ? [$qh $lines $L $raw] : $key}]
             if {$q eq ""} {continue}
         }
+        if {[info exists info($a,$raw)]} {
+            # assinatura e doc prontas (nomes gerados, ex.: record)
+            lassign $info($a,$raw) sig post
+            lappend out [list $key [expr {$L + 1}] $col $sig {} $post $q]
+            continue
+        }
         lassign [defSig $lines $L $col] sig E
         # hook sigMore: estende a assinatura (ex.: campos de um struct)
         if {$sh ne ""} {lassign [$sh $lines $L $col $sig $E] sig E}
@@ -5187,8 +5194,12 @@ proc qc::defsIn {text id {qual 0}} {
 
 # Candidatos a definição {nome posição ...}: das regexes e do hook
 # defsExtra da linguagem (nomes criados sem aparecer depois de uma palavra
-# de definição, ex.: acessores do define-record-type do Scheme).
-proc qc::defCands {text id} {
+# de definição, ex.: acessores do define-record-type do Scheme). No
+# defsExtra a posição pode ser {posição assinatura ?doc?}: a assinatura
+# (e as linhas de doc) vão para infoVar(<posição>,<nome>) e substituem as
+# lidas do código.
+proc qc::defCands {text id {infoVar ""}} {
+    if {$infoVar ne ""} {upvar 1 $infoVar info}
     set cands {}
     foreach {re step} [lindex [defRegexes $id] 0] {
         set m [regexp -all -inline -indices -line -- $re $text]
@@ -5199,7 +5210,15 @@ proc qc::defCands {text id} {
         }
     }
     set xh [hook defsExtra $id]
-    if {$xh ne "" && ![catch {$xh $text} extra]} {lappend cands {*}$extra}
+    if {$xh ne "" && ![catch {$xh $text} extra]} {
+        foreach {nm a} $extra {
+            if {[llength $a] > 1} {
+                set info([lindex $a 0],$nm) [lrange $a 1 2]
+                set a [lindex $a 0]
+            }
+            lappend cands $nm $a
+        }
+    }
     return $cands
 }
 
@@ -6024,7 +6043,10 @@ proc qc::tipShow {w wd x y} {
         lassign $d f - - line - sig doc post
         if {$n > 1} {$t.t insert end \n}
         $t.t insert end "[defLabel $d]\n" loc
-        foreach dl $doc {$t.t insert end "$dl\n" doc}
+        foreach dl $doc {
+            if {[string length $dl] > 120} {set dl "[string range $dl 0 118]…"}
+            $t.t insert end "$dl\n" doc
+        }
         foreach sl [split $sig \n] {
             if {[string length $sl] > 120} {set sl "[string range $sl 0 118]…"}
             $t.t insert end "$sl\n" sig
@@ -6057,18 +6079,36 @@ proc qc::tipShow {w wd x y} {
 }
 
 # Posiciona a dica t abaixo da linha do índice a (acima, se não couber).
+# A altura fica limitada a metade da tela e a largura à tela.
 proc qc::tipPlace {w t x a} {
     set bb [$w bbox $a]
     if {![llength $bb]} {set bb [lrange [$w dlineinfo $a] 0 3]}
     set rx [expr {[winfo rootx $w] + $x + 4}]
-    set ry [expr {[winfo rooty $w] + [lindex $bb 1] + [lindex $bb 3] + 4}]
+    set top [expr {[winfo rooty $w] + [lindex $bb 1]}]
+    set ry [expr {$top + [lindex $bb 3] + 4}]
+    set sw [winfo screenwidth $t]
+    set sh [winfo screenheight $t]
+    set lh [font metrics [$t.t cget -font] -linespace]
+    set maxl [expr {max(5, int($sh / 2 / $lh))}]
+    if {[$t.t cget -height] > $maxl} {
+        $t.t configure -height $maxl
+        $t.t see 1.0
+    }
+    set cw [font measure [$t.t cget -font] 0]
+    set maxc [expr {max(20, ($sw - 40) / $cw)}]
+    if {[$t.t cget -width] > $maxc} {$t.t configure -width $maxc}
     update idletasks
     set tw [winfo reqwidth $t]
     set th [winfo reqheight $t]
-    set sw [winfo screenwidth $t]
-    set sh [winfo screenheight $t]
     if {$rx + $tw > $sw} {set rx [expr {max(0, $sw - $tw)}]}
-    if {$ry + $th > $sh} {set ry [expr {[winfo rooty $w] + [lindex $bb 1] - $th - 4}]}
+    if {$ry + $th > $sh} {
+        # acima da linha, se couber; senão onde houver mais espaço
+        if {$top - $th - 4 >= 0} {
+            set ry [expr {$top - $th - 4}]
+        } else {
+            set ry [expr {max(0, $sh - $th)}]
+        }
+    }
     wm geometry $t +$rx+$ry
     wm deiconify $t
     raise $t
@@ -11482,6 +11522,66 @@ proc qc::errPats {patterns name} {
     return $pats
 }
 
+# Os mesmos padrões para referências a outros arquivos (ex.: erro num módulo
+# importado): %F vira um grupo que captura um caminho com extensão da
+# linguagem. -> lista regex nº-de-grupos índice-do-grupo-do-arquivo.
+proc qc::errPatsOther {patterns exts} {
+    set ex {}
+    foreach e $exts {lappend ex [reQuote [string trimleft $e .]]}
+    if {![llength $ex]} {return {}}
+    set fre "((?:\[A-Za-z\]:)?\[^\\s:\"'()<>\]*\[^\\s:\"'()<>/\\\\\]\\.(?:[join $ex |]))"
+    set pats {}
+    foreach p $patterns {
+        set k [string first %F $p]
+        if {$k < 0} {continue}
+        set fi [reGroups [string range $p 0 $k-1]]
+        set p [string map [list %F $fre] $p]
+        if {![catch {regexp -about -- $p} ab]} {lappend pats $p [lindex $ab 0] $fi}
+    }
+    return $pats
+}
+
+# Número de grupos de captura abertos no trecho de regex s.
+proc qc::reGroups {s} {
+    set n 0
+    set br 0
+    set len [string length $s]
+    for {set i 0} {$i < $len} {incr i} {
+        set c [string index $s $i]
+        if {$c eq "\\"} {incr i; continue}
+        if {$br} {
+            if {$c eq "\]"} {set br 0}
+        } elseif {$c eq "\["} {
+            set br 1
+            if {[string index $s $i+1] eq "^"} {incr i}
+            if {[string index $s $i+1] eq "\]"} {incr i}
+        } elseif {$c eq "(" && [string index $s $i+1] ne "?"} {
+            incr n
+        }
+    }
+    return $n
+}
+
+# Caminho de uma referência a outro arquivo na saída (relativo à pasta da
+# execução ou à pasta aberta no painel), ou "" se não existir.
+proc qc::refPath {path wd} {
+    set cands [list $path]
+    if {[file pathtype $path] ne "absolute"} {
+        set cands {}
+        foreach d [list $wd $::qc::cfg(folder)] {
+            if {$d ne ""} {lappend cands [file join $d $path]}
+        }
+    }
+    foreach c $cands {
+        if {[file isfile $c]} {
+            set c [file normalize $c]
+            if {[string first [file normalize [tmpDir]]/ $c] == 0} {return ""}
+            return $c
+        }
+    }
+    return ""
+}
+
 proc qc::run {selOnly} {
     variable ed
     variable R
@@ -11581,8 +11681,10 @@ proc qc::run {selOnly} {
     # parâmetros de saída da linguagem/runner (o runner pode sobrepor)
     set d [dict merge [ldict] $rn]
     set pats [errPats [dict get $d errPatterns] $name]
+    set opats [errPatsOther [dict get $d errPatterns] [lget ext]]
     set nlines [llength [split [string trimright $code \n] \n]]
     array set R [list fd $fd er $er open 2 t0 [clock milliseconds] lang $lang \
+        opats $opats wd $wd \
         lineoff $lineoff script $script name $name disp $disp nlines $nlines \
         pats $pats col0 [dict get $d col0] infoRe [dict get $d infoRe] \
         warnRe [dict get $d warnRe] grayInfo [dict get $d grayInfo] \
@@ -11711,14 +11813,46 @@ proc qc::linkify {line tag {ctx ::qc::R}} {
             set whole [lindex $m $i]
             set lg [expr {$ng >= 1 ? [lindex $m $i+1] : {-1 -1}}]
             set cg [expr {$ng >= 2 ? [lindex $m $i+2] : {-1 -1}}]
-            if {[lindex $lg 0] >= 0} {lappend hits [list {*}$whole {*}$lg {*}$cg]}
+            if {[lindex $lg 0] >= 0} {lappend hits [list {*}$whole {*}$lg {*}$cg ""]}
+        }
+    }
+    # referências a outros arquivos (depois: o arquivo atual tem prioridade)
+    if {[info exists R(opats)]} {
+        foreach {pat ng fi} $R(opats) {
+            set m [regexp -all -inline -indices -- $pat $line]
+            set step [expr {$ng + 1}]
+            for {set i 0} {$i < [llength $m]} {incr i $step} {
+                set g [lrange $m $i+1 $i+$ng]
+                set fg [lindex $g $fi]
+                set g [lreplace $g $fi $fi]
+                lassign [concat $g {{-1 -1} {-1 -1}}] lg cg
+                if {[lindex $lg 0] < 0} {continue}
+                set path [refPath [string range $line {*}$fg] $R(wd)]
+                if {$path eq "" || $path eq $::qc::file} {continue}
+                lappend hits [list {*}[lindex $m $i] {*}$lg {*}$cg $path]
+            }
         }
     }
     set pos 0
     set nlinks 0
     foreach h [lsort -integer -index 0 $hits] {
-        lassign $h ms me ls le cs ce
+        lassign $h ms me ls le cs ce path
         if {$ms < $pos} {continue}
+        if {$path ne ""} {
+            set col 0
+            if {$cs >= 0} {
+                set col [string range $line $cs $ce]
+                if {!$R(col0)} {incr col -1}
+                if {$col < 0} {set col 0}
+            }
+            conAppend [string range $line $pos $ms-1] $tag
+            set lt link[incr linkSeq]
+            incr nlinks
+            conAppend [string range $line $ms $me] [list $tag link $lt]
+            $con tag bind $lt <1> [list qc::openAt $path [string range $line $ls $le] $col]
+            set pos [expr {$me + 1}]
+            continue
+        }
         set n [string range $line $ls $le]
         # linhas além do fim são de código gerado pelo interpretador/wrapper
         # (a linha seguinte à última é aceita: "fim inesperado do arquivo")
@@ -11823,6 +11957,8 @@ proc qc::tipShowMsgs {w key msgs x a} {
     $t.t tag configure stderr -foreground #ff8a80
     foreach m [lrange $msgs 0 9] {
         lassign $m tag msg
+        # mensagens com a forma inteira (ex.: "bad let in form (define ...)")
+        if {[string length $msg] > 400} {set msg "[string range $msg 0 398]…"}
         $t.t insert end [expr {$tag eq "warn" ? "⚠ " : "✖ "}] $tag "$msg\n"
     }
     if {[llength $msgs] > 10} {$t.t insert end "+[expr {[llength $msgs] - 10}] outras\n"}
@@ -12068,8 +12204,10 @@ proc qc::toolSetup {ctx sub t code} {
     if {$code ne "" && [string index $code end] ne "\n"} {append code \n}
     writeFile $path $code
     set pats [errPats [toolGet $t errPatterns [lget errPatterns]] $name]
+    set opats [errPatsOther [toolGet $t errPatterns [lget errPatterns]] [lget ext]]
     array unset X
     array set X [list ed $ed tool $t name $name dir $dir code $code lineoff 0 \
+        opats $opats wd [expr {$file eq "" ? [pwd] : [file dirname $file]}] \
         disp [expr {$file eq "" ? $name : [file tail $file]}] \
         nlines [llength [split [string trimright $code \n] \n]] \
         pats $pats col0 [toolGet $t col0 [lget col0]] \
@@ -12272,7 +12410,19 @@ proc qc::lintDone {code out err} {
         array unset LT
         return
     }
-    set quiet [expr {$LT(save) && $code eq "0" && [string trim $out$err] eq ""}]
+    # hook lintExtra: problemas a mais, verificados pelo tcode (ex.: número
+    # de argumentos dos procedimentos dos records do Scheme)
+    set extra {}
+    set h [hook lintExtra]
+    if {$h ne "" && [dict get $LT(tool) name] ne "builtin" && ![catch {$h $LT(code)} probs]} {
+        foreach p $probs {
+            lassign $p l c msg warn
+            if {$warn eq ""} {set warn 0}
+            lappend extra "$LT(name):$l:$c: [expr {$warn ? "aviso" : "erro"}]: $msg" \
+                [expr {$warn ? "warn" : "stderr"}]
+        }
+    }
+    set quiet [expr {$LT(save) && $code eq "0" && [string trim $out$err] eq "" && ![llength $extra]}]
     if {$quiet} {
         set ::qc::status "$LT(saved)  ·  nenhum problema ([runnerLabel $LT(tool)])"
         array unset LT
@@ -12280,6 +12430,11 @@ proc qc::lintDone {code out err} {
     }
     if {$LT(save)} {toolHeader Verificando ::qc::LT}
     set n [toolOutput ::qc::LT $out $err]
+    if {[llength $extra]} {
+        lappend LT(pats) {*}[errPats {{%F:([0-9]+):([0-9]+):}} $LT(name)]
+        set LT(col0) 0
+        foreach {line tag} $extra {incr n [linkify $line $tag ::qc::LT]}
+    }
     set secs [toolSecs ::qc::LT]
     if {$n > 0} {
         set msg "$n problema(s) encontrado(s)"
@@ -15821,7 +15976,9 @@ proc qc::lang::scheme::defQual {lines L name} {
 # Leitor mínimo de s-expressões, para o define-record-type e o import.
 # Lê os itens a partir de text[i] até o ")" que fecha a lista (ou o fim) e
 # deixa i depois dele. Item: {s nome posição} ou {l itens posição}.
-proc qc::lang::scheme::sexpItems {text iVar} {
+# Com all=1 também entram as strings {t "" posição} e as citações
+# {q ' posição} (antes do item citado).
+proc qc::lang::scheme::sexpItems {text iVar {all 0}} {
     upvar 1 $iVar i
     set n [string length $text]
     set out {}
@@ -15839,7 +15996,7 @@ proc qc::lang::scheme::sexpItems {text iVar} {
             "(" - "\[" {
                 set o $i
                 incr i
-                lappend out [list l [sexpItems $text i] $o]
+                lappend out [list l [sexpItems $text i $all] $o]
             }
             ")" - "\]" {
                 incr i
@@ -15847,9 +16004,14 @@ proc qc::lang::scheme::sexpItems {text iVar} {
             }
             "\"" {
                 regexp -start $i -indices {\A"(?:[^"\\]|\\.)*"?} $text m
+                if {$all} {lappend out [list t "" $i]}
                 set i [expr {[lindex $m 1] + 1}]
             }
-            "'" - "`" - "," - "@" {incr i}
+            "'" - "`" {
+                if {$all} {lappend out [list q $c $i]}
+                incr i
+            }
+            "," - "@" {incr i}
             default {
                 if {![regexp -start $i -indices {\A(?:#\\(?:x[0-9a-fA-F]+|[[:alpha:]]+|.)|[^][\s(){}";]+)} $text m]} {
                     incr i
@@ -15871,68 +16033,260 @@ proc qc::lang::scheme::sexpItems {text iVar} {
 #   (mutable y pega-y muda-y))
 # e SRFI 9/R7RS, com os nomes escritos no próprio formulário:
 #   (define-record-type ponto (make-ponto x y) ponto? (x ponto-x) ...)
-# Devolve {nome posição ...} (posição: onde o nome, ou o campo, aparece).
+# Devolve {nome {posição assinatura doc} ...} (posição: onde o nome, ou o
+# campo, aparece; assinatura como numa chamada, ex.: "(ponto-x ponto)").
 proc qc::lang::scheme::defsExtra {text} {
+    set out {}
+    set recs [records $text]
+    # campos herdados (parent) de records do mesmo texto
+    set fieldsOf [dict create]
+    set parentOf [dict create]
+    foreach r $recs {
+        dict set fieldsOf [dict get $r name] [dict get $r fields]
+        dict set parentOf [dict get $r name] [dict get $r parent]
+    }
+    foreach r $recs {
+        set N [dict get $r name]
+        set v [string trim $N <>]
+        set what "record $N"
+        set all [dict get $r fields]
+        set p [dict get $r parent]
+        set seen [list $N]
+        while {$p ne "" && [dict exists $fieldsOf $p] && $p ni $seen} {
+            lappend seen $p
+            set all [concat [dict get $fieldsOf $p] $all]
+            set p [dict get $parentOf $p]
+        }
+        lassign [dict get $r ctor] cn co cargs
+        if {$cn ne ""} {
+            if {$cargs eq "*"} {
+                set cargs $all
+                # pai de outro arquivo: campos desconhecidos
+                if {$p ne "" && $p ni $seen} {set cargs [linsert $cargs 0 "<campos de $p>"]}
+            }
+            set doc [list "Construtor do $what."]
+            if {[dict get $r protocol]} {
+                set doc [list "Construtor do $what (argumentos definidos pelo protocol)."]
+                set cargs [list …]
+            }
+            lappend out $cn [list $co "([join [concat $cn $cargs]])" $doc]
+        }
+        lassign [dict get $r pred] pn po
+        if {$pn ne ""} {
+            lappend out $pn [list $po "($pn obj)" [list "#t se obj é um $what."]]
+        }
+        foreach f [dict get $r accs] {
+            lassign $f kind nm o fld
+            if {$kind eq "get"} {
+                lappend out $nm [list $o "($nm $v)" [list "Campo $fld do $what."]]
+            } else {
+                lappend out $nm [list $o "($nm $v $fld)" [list "Muda o campo $fld do $what."]]
+            }
+        }
+    }
+    set res {}
+    foreach {nm x} $out {
+        if {[string index $nm 0] ne "#"} {lappend res $nm $x}
+    }
+    return $res
+}
+
+# Os define-record-type do texto: lista de dicts name parent protocol
+# fields (em ordem) ctor {nome posição args|*} pred {nome posição}
+# accs {{get|set nome posição campo} ...}.
+proc qc::lang::scheme::records {text} {
     set out {}
     foreach m [regexp -all -inline -indices {\(define-record-type(?=[\s(\[])} $text] {
         set i [expr {[lindex $m 1] + 1}]
         if {[catch {sexpItems $text i} items]} {continue}
         lassign $items spec
         set rest [lrange $items 1 end]
-        set names {}
+        set r [dict create parent "" protocol 0 fields {} ctor {} pred {} accs {}]
         if {[lindex $spec 0] eq "l"} {
             # R6RS (nome construtor predicado)
             lassign [lindex $spec 1] nm c p
             if {[lindex $nm 0] ne "s"} {continue}
             lassign $nm - N off
-            foreach x [list $c $p] {
-                if {[lindex $x 0] eq "s"} {lappend names [lindex $x 1] [lindex $x 2]}
-            }
+            if {[lindex $c 0] eq "s"} {dict set r ctor [list [lindex $c 1] [lindex $c 2] *]}
+            if {[lindex $p 0] eq "s"} {dict set r pred [lrange $p 1 2]}
             set r6 1
         } elseif {[lindex $spec 0] eq "s"} {
             lassign $spec - N off
             set h [lindex $rest 0]
             set r6 [expr {![llength $rest] || ([lindex $h 0] eq "l" && [lindex $h 1 0 1] in {
                 fields parent protocol sealed opaque nongenerative parent-rtd})}]
-            if {$r6} {lappend names make-$N $off $N? $off}
+            if {$r6} {
+                dict set r ctor [list make-$N $off *]
+                dict set r pred [list $N? $off]
+            }
         } else {
             continue
         }
+        dict set r name $N
+        set accs {}
+        set fields {}
         if {$r6} {
             foreach cl $rest {
-                if {[lindex $cl 0] ne "l" || [lindex $cl 1 0 1] ne "fields"} {continue}
+                if {[lindex $cl 0] ne "l"} {continue}
+                set head [lindex $cl 1 0 1]
+                if {$head eq "parent" && [lindex $cl 1 1 0] eq "s"} {
+                    dict set r parent [lindex $cl 1 1 1]
+                }
+                if {$head eq "protocol"} {dict set r protocol 1}
+                if {$head ne "fields"} {continue}
                 foreach f [lrange [lindex $cl 1] 1 end] {
                     if {[lindex $f 0] eq "s"} {
-                        lappend names $N-[lindex $f 1] [lindex $f 2]
+                        lappend fields [lindex $f 1]
+                        lappend accs [list get $N-[lindex $f 1] [lindex $f 2] [lindex $f 1]]
                         continue
                     }
                     lassign [lindex $f 1] kind fn acc mod
                     if {[lindex $fn 0] ne "s"} {continue}
                     set fo [lindex $fn 2]
                     set fname [lindex $fn 1]
-                    lappend names [expr {$acc ne "" ? [lindex $acc 1] : "$N-$fname"}] \
-                        [expr {$acc ne "" ? [lindex $acc 2] : $fo}]
+                    lappend fields $fname
+                    lappend accs [list get [expr {$acc ne "" ? [lindex $acc 1] : "$N-$fname"}] \
+                        [expr {$acc ne "" ? [lindex $acc 2] : $fo}] $fname]
                     if {[lindex $kind 1] eq "mutable"} {
-                        lappend names [expr {$mod ne "" ? [lindex $mod 1] : "$N-$fname-set!"}] \
-                            [expr {$mod ne "" ? [lindex $mod 2] : $fo}]
+                        lappend accs [list set [expr {$mod ne "" ? [lindex $mod 1] : "$N-$fname-set!"}] \
+                            [expr {$mod ne "" ? [lindex $mod 2] : $fo}] $fname]
                     }
                 }
             }
         } else {
+            # SRFI 9 / R7RS: (construtor campo ...) ou só o nome (todos os
+            # campos), predicado e (campo acessor ?modificador?)
             lassign $rest c p
-            if {[lindex $c 0] eq "l"} {set c [lindex $c 1 0]}
-            foreach x [list $c $p] {
-                if {[lindex $x 0] eq "s"} {lappend names [lindex $x 1] [lindex $x 2]}
+            if {[lindex $c 0] eq "l"} {
+                set cs [lindex $c 1]
+                if {[lindex $cs 0 0] eq "s"} {
+                    set args {}
+                    foreach x [lrange $cs 1 end] {
+                        if {[lindex $x 0] eq "s"} {lappend args [lindex $x 1]}
+                    }
+                    dict set r ctor [list [lindex $cs 0 1] [lindex $cs 0 2] $args]
+                }
+            } elseif {[lindex $c 0] eq "s"} {
+                dict set r ctor [list [lindex $c 1] [lindex $c 2] *]
             }
+            if {[lindex $p 0] eq "s"} {dict set r pred [lrange $p 1 2]}
             foreach f [lrange $rest 2 end] {
+                if {[lindex $f 0] eq "s"} {
+                    lappend fields [lindex $f 1]
+                    continue
+                }
                 if {[lindex $f 0] ne "l"} {continue}
-                foreach x [lrange [lindex $f 1] 1 2] {
-                    if {[lindex $x 0] eq "s"} {lappend names [lindex $x 1] [lindex $x 2]}
+                lassign [lindex $f 1] fn acc mod
+                if {[lindex $fn 0] ne "s"} {continue}
+                lappend fields [lindex $fn 1]
+                if {[lindex $acc 0] eq "s"} {
+                    lappend accs [list get [lindex $acc 1] [lindex $acc 2] [lindex $fn 1]]
+                }
+                if {[lindex $mod 0] eq "s"} {
+                    lappend accs [list set [lindex $mod 1] [lindex $mod 2] [lindex $fn 1]]
                 }
             }
         }
-        foreach {nm o} $names {
-            if {[string index $nm 0] ne "#"} {lappend out $nm $o}
+        dict set r fields $fields
+        dict set r accs $accs
+        lappend out $r
+    }
+    return $out
+}
+
+# hook lint (sem verificador externo) e lintExtra (depois dele): chamadas
+# aos procedimentos gerados pelos define-record-type do texto com o número
+# errado de argumentos. Nomes também definidos com define são ignorados.
+proc qc::lang::scheme::lint {text} {
+    if {[string first define-record-type $text] < 0} {return {}}
+    set ar [dict create]
+    foreach {nm x} [defsExtra $text] {
+        set sig [lindex $x 1]
+        if {[string match *…* $sig] || [string match *<campos* $sig]} {continue}
+        dict set ar $nm [list [expr {[llength [string range $sig 1 end-1]] - 1}] $sig]
+    }
+    foreach {- nm} [regexp -all -inline -- {\((?:define\*?|define-public|define-syntax)\s+\(?([^][\s()"';]+)} $text] {
+        dict unset ar $nm
+    }
+    if {![dict size $ar]} {return {}}
+    set starts {}
+    set o 0
+    foreach ln [split $text \n] {
+        lappend starts $o
+        incr o [expr {[string length $ln] + 1}]
+    }
+    set i 0
+    if {[catch {sexpItems $text i 1} items]} {return {}}
+    set out {}
+    arityWalk $items $ar $starts out
+    return $out
+}
+
+proc qc::lang::scheme::arityWalk {items ar starts outVar} {
+    upvar 1 $outVar out
+    set quoted 0
+    foreach it $items {
+        # dado citado: '(...) e `(...) não são chamadas
+        if {[lindex $it 0] eq "q"} {
+            set quoted 1
+            continue
+        }
+        if {$quoted} {
+            set quoted 0
+            continue
+        }
+        if {[lindex $it 0] ne "l"} {continue}
+        set sub [lindex $it 1]
+        set head [lindex $sub 0]
+        if {[lindex $head 0] eq "s"} {
+            set h [lindex $head 1]
+            # o próprio formulário (campos, construtor) e dados citados
+            if {$h in {define-record-type quote quasiquote}} {continue}
+            if {[dict exists $ar $h]} {
+                lassign [dict get $ar $h] want sig
+                # argumentos: sem as citações e os prefixos de vetor (#(...))
+                set got 0
+                foreach x [lrange $sub 1 end] {
+                    if {[lindex $x 0] eq "q"} {continue}
+                    if {[lindex $x 0] eq "s" && [regexp {^#(?:u8|vu8)?$} [lindex $x 1]]} {continue}
+                    incr got
+                }
+                if {$got != $want} {
+                    set a [lindex $it 2]
+                    set L [lsearch -bisect -integer $starts $a]
+                    set c [expr {$a - [lindex $starts $L] + 1}]
+                    lappend out [list [expr {$L + 1}] $c \
+                        "$h espera $want argumento(s), recebeu $got: $sig" 1]
+                }
+            }
+        }
+        arityWalk $sub $ar $starts out
+    }
+}
+
+proc qc::lang::scheme::lintExtra {text} {
+    return [lint $text]
+}
+
+# hook acMore: nomes gerados pelos define-record-type das abas abertas
+# (construtor, predicado, acessores), com a assinatura ao lado, mesmo antes
+# de aparecerem no texto.
+proc qc::lang::scheme::acMore {prefix} {
+    if {$prefix eq ""} {return {}}
+    set out {}
+    set seen {}
+    set eds [list $::qc::ed]
+    foreach w $::qc::tabs {
+        if {$w ne $::qc::ed && [string match scheme* $::qc::TB($w,lang)]} {lappend eds $w}
+    }
+    foreach w $eds {
+        if {![winfo exists $w]} {continue}
+        set text [$w get 1.0 end-1c]
+        if {[string first define-record-type $text] < 0} {continue}
+        foreach {nm x} [defsExtra $text] {
+            if {![string match $prefix* $nm] || [dict exists $seen $nm]} {continue}
+            dict set seen $nm 1
+            lappend out [list "$nm  [lindex $x 1]" $nm {}]
         }
     }
     return $out
