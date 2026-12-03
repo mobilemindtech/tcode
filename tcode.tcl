@@ -134,6 +134,7 @@ namespace eval qc {
         split {} difforient horizontal diffws 0
         rulers {80 120} rulerson 1 indentguides 1
         treehidden 1 treehide {.git .hg .svn .DS_Store __pycache__ node_modules build target dist _build}
+        theme darcula
     }
     variable T ;# terminal embutido: T(chan), T(pid), T(shown)
     array set T {}
@@ -469,6 +470,160 @@ proc qc::setupTheme {} {
         -foreground [list selected #ffffff]
 }
 
+# Temas escuros. Cada um dá poucas cores base (bg editor, ui painéis, fg
+# texto, accent botões/seleção, caret) e as de sintaxe; o resto (gutter,
+# linha atual, guias, rolagem, saída, prévia do Markdown) é derivado.
+# "darcula" é a paleta original acima, sem mudanças. x: cores para tags que
+# as linguagens definem por conta própria (HTML, CSS, JSON, YAML, Markdown).
+namespace eval qc {
+    variable themeX {}
+    variable themes {
+        darcula {name "Darcula (original)"}
+        neon {
+            name "Neon"
+            base {bg #1b1726 ui #15121f fg #f4eeff accent #b0307a caret #36f9f6}
+            S {
+                keyword {#ff4fa3 B} defname {#fede5d B} type {#36f9f6 {}}
+                string {#72f1b8 {}} comment {#8a84b0 I} number {#f97e72 {}}
+                var {#ff9e64 {}} interp {#ff9e64 {}} option {#c792ea {}}
+                annot {#c792ea {}} brace {#fede5d {}} directive {#c792ea I}
+                builtin {#36f9f6 {}} constant {#f97e72 B} symbol {#c792ea {}}
+                todo {#fede5d BI}
+            }
+            rainbow {#fede5d #ff4fa3 #36f9f6 #72f1b8 #f97e72 #c792ea}
+            x {key #36f9f6 tag #ff4fa3 attr #fede5d prop #36f9f6 mdhead #ff4fa3
+               mdmark #ff4fa3 mdcode #72f1b8 mdlink #36f9f6 mdhtml #ff4fa3 mdem #c792ea}
+        }
+        vampiro {
+            name "Vampiro"
+            base {bg #22212c ui #1b1a23 fg #f8f8f2 accent #6c4fb8 caret #ff79c6}
+            S {
+                keyword {#ff79c6 B} defname {#50fa7b B} type {#8be9fd I}
+                string {#f1fa8c {}} comment {#7970a9 I} number {#bd93f9 {}}
+                var {#ffb86c {}} interp {#ffb86c {}} option {#ffb86c {}}
+                annot {#50fa7b {}} brace {#ff79c6 {}} directive {#ff79c6 I}
+                builtin {#8be9fd {}} constant {#bd93f9 B} symbol {#ffb86c {}}
+                todo {#ffb86c BI}
+            }
+            rainbow {#f1fa8c #ff79c6 #8be9fd #50fa7b #ffb86c #bd93f9}
+            x {key #8be9fd tag #ff79c6 attr #50fa7b prop #8be9fd mdhead #bd93f9
+               mdmark #ff79c6 mdcode #f1fa8c mdlink #8be9fd mdhtml #ff79c6 mdem #ffb86c}
+        }
+        brasa {
+            name "Brasa"
+            base {bg #1f201b ui #191a16 fg #f8f8f2 accent #a8295c caret #f8f8f0}
+            S {
+                keyword {#f92672 B} defname {#a6e22e B} type {#66d9ef I}
+                string {#e6db74 {}} comment {#88846f I} number {#ae81ff {}}
+                var {#fd971f {}} interp {#fd971f {}} option {#fd971f {}}
+                annot {#a6e22e {}} brace {#e6db74 {}} directive {#f92672 I}
+                builtin {#66d9ef {}} constant {#ae81ff B} symbol {#ae81ff {}}
+                todo {#fd971f BI}
+            }
+            rainbow {#e6db74 #f92672 #66d9ef #a6e22e #fd971f #ae81ff}
+            x {key #66d9ef tag #f92672 attr #a6e22e prop #66d9ef mdhead #f92672
+               mdmark #f92672 mdcode #e6db74 mdlink #66d9ef mdhtml #f92672 mdem #fd971f}
+        }
+        meianoite {
+            name "Meia-noite"
+            base {bg #1a1b26 ui #16161e fg #c0caf5 accent #3d59a1 caret #7aa2f7}
+            S {
+                keyword {#bb9af7 B} defname {#7aa2f7 B} type {#2ac3de {}}
+                string {#9ece6a {}} comment {#5f6996 I} number {#ff9e64 {}}
+                var {#f7768e {}} interp {#7dcfff {}} option {#e0af68 {}}
+                annot {#e0af68 {}} brace {#e0af68 {}} directive {#bb9af7 I}
+                builtin {#7dcfff {}} constant {#ff9e64 B} symbol {#73daca {}}
+                todo {#e0af68 BI}
+            }
+            rainbow {#e0af68 #bb9af7 #7dcfff #9ece6a #ff9e64 #f7768e}
+            x {key #7aa2f7 tag #f7768e attr #bb9af7 prop #73daca mdhead #7aa2f7
+               mdmark #bb9af7 mdcode #9ece6a mdlink #7dcfff mdhtml #f7768e mdem #e0af68}
+        }
+        oceano {
+            name "Oceano"
+            base {bg #0f111a ui #0b0d14 fg #eeffff accent #2f5f9e caret #ffcc00}
+            S {
+                keyword {#c792ea B} defname {#82aaff B} type {#ffcb6b {}}
+                string {#c3e88d {}} comment {#546e7a I} number {#f78c6c {}}
+                var {#f07178 {}} interp {#89ddff {}} option {#89ddff {}}
+                annot {#ffcb6b {}} brace {#89ddff {}} directive {#c792ea I}
+                builtin {#82aaff {}} constant {#f78c6c B} symbol {#89ddff {}}
+                todo {#ffcb6b BI}
+            }
+            rainbow {#ffcb6b #c792ea #89ddff #c3e88d #f78c6c #f07178}
+            x {key #82aaff tag #f07178 attr #c792ea prop #89ddff mdhead #82aaff
+               mdmark #c792ea mdcode #c3e88d mdlink #89ddff mdhtml #f07178 mdem #ffcb6b}
+        }
+        carbono {
+            name "Carbono (alto contraste)"
+            base {bg #0d0d0d ui #141414 fg #ffffff accent #1f5fc4 caret #00e5ff}
+            S {
+                keyword {#ff5f87 B} defname {#ffd700 B} type {#00d7ff {}}
+                string {#87ff5f {}} comment {#7a7a7a I} number {#ffaf00 {}}
+                var {#d787ff {}} interp {#d787ff {}} option {#5fd7af {}}
+                annot {#5fd7af {}} brace {#ffd700 {}} directive {#ff5f87 I}
+                builtin {#00d7ff {}} constant {#ffaf00 B} symbol {#d787ff {}}
+                todo {#ffd700 BI}
+            }
+            rainbow {#ffd700 #ff5f87 #00d7ff #87ff5f #ffaf00 #d787ff}
+            x {key #00d7ff tag #ff5f87 attr #ffd700 prop #00d7ff mdhead #ff5f87
+               mdmark #ff5f87 mdcode #87ff5f mdlink #00d7ff mdhtml #ff5f87 mdem #d787ff}
+        }
+    }
+}
+
+# Troca as cores de C, S e rainbow pelas do tema id (antes de setupTheme).
+proc qc::applyTheme {id} {
+    variable themes
+    variable C
+    variable S
+    variable rainbow
+    variable themeX
+    if {![dict exists $themes $id] || ![dict exists $themes $id base]} {return}
+    set th [dict get $themes $id]
+    dict with th base {}
+    set S [dict merge $S [dict get $th S]]
+    set rainbow [dict get $th rainbow]
+    set themeX {}
+    dict for {t c} [dict get $th x] {dict set themeX $t [list $c {}]}
+    dict set themeX mdhead [list [dict get $th x mdhead] B]
+    dict set themeX mdem [list [dict get $th x mdem] I]
+    set str [lindex [dict get $S string] 0]
+    set kw [lindex [dict get $S keyword] 0]
+    set ty [lindex [dict get $S type] 0]
+    set conbg [blend #000000 $bg 0.25]
+    array set C [list \
+        ui $ui uifg [blend $fg $ui 0.75] uiactive [blend $fg $ui 0.14] \
+        field $bg border $bg trough [blend #000000 $ui 0.2] \
+        accent $accent sel [blend $accent $bg 0.6] \
+        thumb [blend $fg $bg 0.16] thumbact [blend $fg $bg 0.32] \
+        edbg $bg edfg $fg caret $caret \
+        gutbg $bg gutfg [blend $fg $bg 0.42] gutcur $fg \
+        curline [blend $fg $bg 0.07] found [blend $str $bg 0.3] \
+        bmatch [blend $ty $bg 0.28] bbad [blend #ff3b3b $bg 0.45] \
+        errline [blend #ff4f4f $bg 0.2] warnline [blend #f0c040 $bg 0.16] \
+        conbg $conbg confg [blend $fg $conbg 0.82] \
+        ruler [blend $fg $bg 0.1] indguide [blend $fg $bg 0.07] \
+        indguideact [blend $fg $bg 0.3] occ [blend $accent $bg 0.35] \
+        unused [blend $fg $bg 0.38] info [blend $fg $conbg 0.45] \
+        stderr [lindex [dict get $S keyword] 0] \
+        result $str warn [lindex [dict get $S option] 0] \
+        gitold [blend #ff4f4f $bg 0.12] \
+        mdfg [blend $fg $bg 0.88] mdhead $fg mdmuted [blend $fg $bg 0.55] \
+        mdlink [dict get $th x mdlink] mdcode [dict get $th x mdcode] \
+        mdcodebg [blend $fg $bg 0.1] mdprebg $conbg mdrule [blend $fg $bg 0.22] \
+        mdquotebg [blend $fg $bg 0.06] mdthbg [blend $fg $bg 0.1]]
+}
+
+# Exibir > Tema: as cores estão espalhadas por todos os widgets, então o
+# tema novo vale ao reiniciar.
+proc qc::themeChanged {} {
+    saveCfg
+    set r [tk_messageBox -parent . -icon question -type yesno -title Tema \
+        -message "O tema novo vale ao reiniciar o editor. Reiniciar agora?"]
+    if {$r eq "yes"} {quit 1}
+}
+
 # ---------------------------------------------------------------------------
 # Interface
 # ---------------------------------------------------------------------------
@@ -705,6 +860,11 @@ proc qc::buildMenus {} {
         $m add separator
         $m add command -label "Recarregar classpath do Gradle" -command ::qc::gradle::reloadCurrent
     }
+    if {[info commands ::qc::lang::go::diagnose] ne ""} {
+        $m add separator
+        $m add command -label "Diagnóstico do Go (imports e F12 no cursor)" \
+            -command ::qc::lang::go::diagnose
+    }
 
     set m [menu .mb.script -tearoff 0]
     .mb add cascade -label Executar -menu $m
@@ -727,6 +887,11 @@ proc qc::buildMenus {} {
     $m add command -label "Aumentar fonte" -accelerator Ctrl++ -command {qc::zoom 1}
     $m add command -label "Diminuir fonte" -accelerator Ctrl+- -command {qc::zoom -1}
     $m add command -label "Fonte padrão" -accelerator Ctrl+0 -command {qc::zoom 0}
+    $m add cascade -label "Tema" -menu [menu $m.theme -tearoff 0]
+    foreach {id def} $::qc::themes {
+        $m.theme add radiobutton -label [dict get $def name] -value $id \
+            -variable ::qc::cfg(theme) -command qc::themeChanged
+    }
     $m add separator
     $m add checkbutton -label "Quebra de linha" -variable ::qc::cfg(wrap) -command qc::applyWrap
     $m add checkbutton -label "Guias de coluna" -variable ::qc::cfg(rulerson) -command qc::applyRulers
@@ -2436,6 +2601,10 @@ proc qc::compileLang {} {
     set H(subtags) [lsort -unique $subtags]
 
     set styles [dict merge $S $rbStyles $langStyles [dict get $d styles]]
+    # cores do tema para tags próprias das linguagens (tag, attr, key…)
+    dict for {t v} $::qc::themeX {
+        if {[dict exists $styles $t]} {dict set styles $t $v}
+    }
     foreach t $tags {
         set opts {}
         if {[dict exists $styles $t]} {
@@ -11187,7 +11356,7 @@ proc qc::updateRecentMenu {} {
     }
 }
 
-proc qc::quit {} {
+proc qc::quit {{restart 0}} {
     variable TB
     variable cfg
     foreach w $::qc::tabs {
@@ -11218,6 +11387,9 @@ proc qc::quit {} {
     termKill
     saveCfg
     catch {file delete -force [tmpDir]}
+    if {$restart} {
+        catch {exec [info nameofexecutable] $::qc::scriptPath &}
+    }
     exit
 }
 
@@ -16576,6 +16748,7 @@ proc qc::main {argv} {
             set path $a
         }
     }
+    applyTheme $cfg(theme)
     setupTheme
     buildUI
     set names {}

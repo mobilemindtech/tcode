@@ -109,31 +109,187 @@ namespace eval qc::lang::go {
     array set PN {}
     variable GM ;# GM(<go.mod>) = {mtime módulo requires replaces}
     array set GM {}
+    variable GW ;# GW(<go.work>) = {mtime uses replaces}
+    array set GW {}
 }
 
 # --- ambiente ---------------------------------------------------------------
 
-# GOROOT e GOMODCACHE (do "go env", uma vez).
+# GOROOT e GOMODCACHE (do "go env", com o .tcode-env; uma vez por
+# .tcode-env). Aberto fora de um terminal (menu do sistema, atalho), o
+# editor não tem as variáveis do .zshrc/.bashrc: um GOPATH definido só lá
+# daria um cache de módulos que não existe, e F12 não acharia nada das
+# dependências. Nesse caso (pasta do cache inexistente ou go fora do PATH)
+# pergunta ao shell do usuário (login e interativo, que lê esses arquivos).
 proc qc::lang::go::env {} {
     variable E
-    if {[info exists E]} {return $E}
-    set E [dict create GOROOT "" GOMODCACHE ""]
+    set key [::qc::envFile [::qc::envDir]]
+    if {[info exists E($key)]} {return $E($key)}
+    set e [dict create GOROOT "" GOMODCACHE ""]
     set rn [::qc::currentRunner go]
     set exe [expr {$rn eq "" ? "" : [::qc::findExe $rn go]}]
-    if {$exe ne "" && ![catch {exec {*}$exe env GOROOT GOMODCACHE 2>@1} out]} {
+    if {$exe ne "" && ![catch {
+            ::qc::withEnv "" {exec {*}$exe env GOROOT GOMODCACHE 2>@1}
+        } out]} {
         lassign [split $out \n] r m
-        dict set E GOROOT [string trim $r]
-        dict set E GOMODCACHE [string trim $m]
+        dict set e GOROOT [string trim $r]
+        dict set e GOMODCACHE [string trim $m]
     }
-    if {[dict get $E GOROOT] eq "" && [info exists ::env(GOROOT)]} {
-        dict set E GOROOT $::env(GOROOT)
+    if {![file isdirectory [dict get $e GOMODCACHE]] || [dict get $e GOROOT] eq ""} {
+        lassign [shellGoEnv] r m
+        if {[dict get $e GOROOT] eq "" && $r ne ""} {dict set e GOROOT $r}
+        if {[file isdirectory $m]} {dict set e GOMODCACHE $m}
     }
-    if {[dict get $E GOMODCACHE] eq ""} {
+    if {[dict get $e GOROOT] eq "" && [info exists ::env(GOROOT)]} {
+        dict set e GOROOT $::env(GOROOT)
+    }
+    if {[dict get $e GOMODCACHE] eq ""} {
         set gp [expr {[info exists ::env(GOPATH)] ? [lindex [split $::env(GOPATH) :] 0]
             : [file join [::qc::homeDir] go]}]
-        dict set E GOMODCACHE [file join $gp pkg mod]
+        dict set e GOMODCACHE [file join $gp pkg mod]
     }
-    return $E
+    return [set E($key) $e]
+}
+
+# {GOROOT GOMODCACHE} segundo o shell do usuário ($SHELL -lic), ou {}.
+# Uma vez por sessão; o texto que o .zshrc imprimir fica fora das marcas.
+proc qc::lang::go::shellGoEnv {} {
+    variable SHENV
+    if {[info exists SHENV]} {return $SHENV}
+    set SHENV {}
+    if {$::tcl_platform(platform) eq "windows"} {return {}}
+    set sh [expr {[info exists ::env(SHELL)] && $::env(SHELL) ne "" ? $::env(SHELL) : "sh"}]
+    set cmd [list $sh -lic {printf '\036'; go env GOROOT GOMODCACHE; printf '\036'}]
+    if {[auto_execok timeout] ne ""} {set cmd [linsert $cmd 0 timeout 10]}
+    catch {exec {*}$cmd << "" 2>/dev/null} out
+    if {[regexp {\036([^\036]*)\036} $out -> body]} {
+        lassign [split [string trim $body] \n] r m
+        set SHENV [list [string trim $r] [string trim $m]]
+    }
+    return $SHENV
+}
+
+# Linguagem > Diagnóstico do Go: mostra na saída o que o F12 e o completar
+# usam (go encontrado, go env, cache de módulos, go.mod, onde cada import
+# foi achado) e a resolução do nome no cursor, com o erro, se houver (o
+# F12 o esconde e só diz "não encontrada"). Descarta os caches de ambiente,
+# de go.mod e de pacotes antes, então serve também para recarregar.
+proc qc::lang::go::diagnose {} {
+    variable E
+    variable SHENV
+    variable GM
+    variable PN
+    variable GW
+    array unset E
+    array unset GW
+    unset -nocomplain SHENV
+    array unset GM
+    array unset PN
+    set out {}
+    lappend out "=== Diagnóstico do Go ==="
+    lappend out "arquivo: [expr {$::qc::file eq "" ? "(não salvo)" : $::qc::file}]"
+    foreach v {GOPATH GOMODCACHE GOROOT GOFLAGS GO111MODULE SHELL} {
+        lappend out "  \$$v (ambiente do editor): [expr {[info exists ::env($v)] ? $::env($v) : "(não definida)"}]"
+    }
+    set ef [::qc::envFile [::qc::envDir]]
+    lappend out ".tcode-env: [expr {$ef eq "" ? "(nenhum)" : $ef}]"
+    set rn [::qc::currentRunner go]
+    set exe [expr {$rn eq "" ? "" : [::qc::findExe $rn go]}]
+    lappend out "go: [expr {$exe eq "" ? "NÃO ENCONTRADO no PATH" : $exe}]"
+    if {$exe ne ""} {
+        if {[catch {::qc::withEnv "" {exec {*}$exe env GOROOT GOMODCACHE GOPATH 2>@1}} r]} {
+            lappend out "  go env falhou: $r"
+        } else {
+            lassign [split $r \n] a b c
+            lappend out "  go env: GOROOT=$a GOMODCACHE=$b GOPATH=$c"
+        }
+    }
+    lassign [shellGoEnv] sr sm
+    lappend out "shell ($::env(SHELL) -lic): GOROOT=$sr GOMODCACHE=$sm"
+    set e [env]
+    lappend out "usado: GOROOT = [dirOk [dict get $e GOROOT]]"
+    lappend out "usado: GOMODCACHE = [dirOk [dict get $e GOMODCACHE]]"
+    set gm [expr {$::qc::file eq "" ? "" : [::qc::findUp [file dirname $::qc::file] go.mod]}]
+    if {$gm eq ""} {
+        lappend out "go.mod: (nenhum acima do arquivo; módulos: versão mais nova no cache)"
+    } else {
+        lassign [goMod $gm] mod reqs reps
+        lappend out "go.mod: $gm  (module $mod, [dict size $reqs] requires, [dict size $reps] replaces)"
+    }
+    set gw [expr {$::qc::file eq "" ? "" : [workFile [file dirname $::qc::file]]}]
+    if {$gw eq ""} {
+        lappend out "go.work: (nenhum)"
+    } else {
+        lassign [goWork $gw] uses wreps
+        lappend out "go.work: $gw"
+        foreach u $uses {
+            lappend out "  use [dirOk $u]  (module [lindex [goMod [file join $u go.mod]] 0])"
+        }
+        dict for {m r} $wreps {
+            lassign $r to tv
+            set d [expr {[string match .* $to] || [file pathtype $to] eq "absolute"
+                ? [file normalize [file join [file dirname $gw] $to]] : [modDir $to $tv]}]
+            lappend out "  replace $m => [dirOk $d]"
+        }
+    }
+    lappend out "imports:"
+    if {[catch {ctxImports ""} imps]} {
+        lappend out "  ERRO ao ler os imports: $imps"
+        set imps {}
+    }
+    foreach {al path} $imps {
+        if {[catch {pkgDir $path} d]} {
+            lappend out "  $path  ERRO: $d"
+            continue
+        }
+        if {$d ne ""} {
+            lappend out "  $path -> $d"
+            continue
+        }
+        set why ""
+        if {$gm ne ""} {
+            foreach m [dict keys $reqs] {
+                if {$path eq $m || [string match $m/* $path]} {
+                    set v [dict get $reqs $m]
+                    set why "  (require $m $v: [modDir $m $v] não existe;\
+                        falta go mod download?)"
+                }
+            }
+        }
+        lappend out "  $path -> NÃO ENCONTRADO$why"
+    }
+    # nome no cursor
+    set wd [::qc::wordAt insert 1]
+    if {[llength $wd]} {
+        lassign $wd name a
+        set before [exprBefore $a]
+        lappend out "cursor: $name"
+        if {[string index $before end] eq "."} {
+            set ch [chain [string range $before 0 end-1]]
+            if {[catch {evalChain $ch $a} v]} {
+                lappend out "  antes do ponto: [join $ch] -> ERRO: $v"
+            } else {
+                lappend out "  antes do ponto: [join $ch] -> [expr {$v eq "" ? "tipo não identificado" : $v}]"
+            }
+        }
+        if {[catch {defsAt $name $a} r]} {
+            lappend out "  defsAt ERRO: $r"
+            foreach l [lrange [split $::errorInfo \n] 0 12] {lappend out "    $l"}
+        } elseif {$r eq "-"} {
+            lappend out "  defsAt: nada (busca genérica no projeto)"
+        } else {
+            lappend out "  defsAt: [llength $r] definição(ões)"
+            foreach d [lrange $r 0 9] {lappend out "    [lindex $d 0]  [lindex [split [lindex $d 5] \n] 0]"}
+        }
+    } else {
+        lappend out "cursor: (nenhum nome; ponha o cursor num nome para testar o F12)"
+    }
+    ::qc::conAppend "[join $out \n]\n" info
+}
+
+proc qc::lang::go::dirOk {d} {
+    if {$d eq ""} {return "(vazio)"}
+    return [expr {[file isdirectory $d] ? "$d  ✓" : "$d  ✗ NÃO EXISTE"}]
 }
 
 # --- leitura das declarações --------------------------------------------------
@@ -487,9 +643,11 @@ proc qc::lang::go::modDir {m v} {
     return [file join [dict get [env] GOMODCACHE] $e@$v]
 }
 
-# Pasta do pacote de import path (ou ""), visto do arquivo from (go.mod
-# acima dele; padrão: o do editor).
+# Pasta do pacote de import path (ou ""), visto do arquivo from (go.work e
+# go.mod acima dele; padrão: o do editor). O go.work (workspace) vem antes
+# do go.mod, como no go: os módulos do "use" e os "replace" dele.
 proc qc::lang::go::pkgDir {path {from ""}} {
+    variable lastWork
     set gr [dict get [env] GOROOT]
     set first [lindex [split $path /] 0]
     if {$gr ne "" && [string first . $first] < 0} {
@@ -498,14 +656,29 @@ proc qc::lang::go::pkgDir {path {from ""}} {
         }
     }
     if {$from eq ""} {set from $::qc::file}
-    set mods {}
-    if {$from ne ""} {lappend mods [::qc::findUp [file dirname $from] go.mod]}
-    if {$::qc::file ne "" && $::qc::file ne $from} {
-        lappend mods [::qc::findUp [file dirname $::qc::file] go.mod]
-    }
-    foreach gm $mods {
+    set srcs {}
+    if {$from ne ""} {lappend srcs [file dirname $from]}
+    if {$::qc::file ne "" && $::qc::file ne $from} {lappend srcs [file dirname $::qc::file]}
+    foreach dir $srcs {
+        set gw [workFile $dir]
+        if {$gw ne ""} {
+            set lastWork $gw
+            set d [pkgDirWork $gw $path]
+            if {$d ne ""} {return $d}
+        }
+        set gm [::qc::findUp $dir go.mod]
         if {$gm eq ""} {continue}
         set d [pkgDirIn $gm $path]
+        if {$d ne ""} {return $d}
+    }
+    # arquivo fora do workspace (ex.: aberto pelo F12 numa dependência):
+    # o go.work da pasta aberta e o último usado
+    set gws {}
+    if {$::qc::cfg(folder) ne ""} {lappend gws [workFile $::qc::cfg(folder)]}
+    if {[info exists lastWork]} {lappend gws $lastWork}
+    foreach gw $gws {
+        if {$gw eq ""} {continue}
+        set d [pkgDirWork $gw $path]
         if {$d ne ""} {return $d}
     }
     # sem go.mod que resolva: a versão mais nova no cache de módulos
@@ -518,6 +691,86 @@ proc qc::lang::go::pkgDir {path {from ""}} {
         if {[file isdirectory $d]} {return $d}
     }
     return ""
+}
+
+# go.work que vale para a pasta dir: $GOWORK (off desliga) ou o primeiro
+# acima dela; "" se nenhum.
+proc qc::lang::go::workFile {dir} {
+    if {[info exists ::env(GOWORK)] && $::env(GOWORK) ne ""} {
+        if {$::env(GOWORK) eq "off"} {return ""}
+        return [expr {[file isfile $::env(GOWORK)] ? $::env(GOWORK) : ""}]
+    }
+    return [::qc::findUp $dir go.work]
+}
+
+# go.work: {uses replaces}; uses: pastas absolutas dos módulos; replaces:
+# módulo -> {destino versão}, como em goMod (destino local relativo ao
+# go.work).
+proc qc::lang::go::goWork {gw} {
+    variable GW
+    if {[catch {file mtime $gw} mt]} {return {}}
+    if {[info exists GW($gw)] && [lindex $GW($gw) 0] == $mt} {return [lrange $GW($gw) 1 end]}
+    set root [file dirname $gw]
+    set uses {}
+    set reps [dict create]
+    if {![catch {::qc::readFile $gw} data]} {
+        set blk ""
+        foreach line [split $data \n] {
+            set line [string trim [regsub {//.*$} $line ""]]
+            if {$line eq ""} {continue}
+            if {$blk ne ""} {
+                if {$line eq ")"} {set blk ""; continue}
+                set line "$blk $line"
+            } elseif {[regexp {^(use|replace)[ \t]*\($} $line -> blk]} {
+                continue
+            }
+            if {[regexp {^use[ \t]+"?([^"]+?)"?$} $line -> u]} {
+                lappend uses [file normalize [file join $root $u]]
+            } elseif {[regexp {^replace[ \t]+(\S+)(?:[ \t]+\S+)?[ \t]*=>[ \t]*(\S+)(?:[ \t]+(\S+))?} \
+                    $line -> m to tv]} {
+                dict set reps $m [list $to $tv]
+            }
+        }
+    }
+    set GW($gw) [list $mt $uses $reps]
+    return [list $uses $reps]
+}
+
+# Pasta do pacote path pelo workspace gw (módulos do use, depois replace).
+proc qc::lang::go::pkgDirWork {gw path} {
+    set root [file dirname $gw]
+    lassign [goWork $gw] uses reps
+    set best ""
+    set bestDir ""
+    foreach u $uses {
+        set mod [lindex [goMod [file join $u go.mod]] 0]
+        if {$mod ne "" && ($path eq $mod || [string match $mod/* $path])
+            && [string length $mod] > [string length $best]} {
+            set best $mod
+            set bestDir $u
+        }
+    }
+    if {$best ne ""} {
+        set d [file join $bestDir {*}[split [string trimleft \
+            [string range $path [string length $best] end] /] /]]
+        if {[file isdirectory $d]} {return $d}
+    }
+    set best ""
+    foreach m [dict keys $reps] {
+        if {($path eq $m || [string match $m/* $path])
+            && [string length $m] > [string length $best]} {set best $m}
+    }
+    if {$best eq ""} {return ""}
+    set rest [split [string trimleft [string range $path [string length $best] end] /] /]
+    lassign [dict get $reps $best] to tv
+    if {[string match .* $to] || [file pathtype $to] eq "absolute"} {
+        set d [file join $root $to {*}$rest]
+    } elseif {$tv ne ""} {
+        set d [file join [modDir $to $tv] {*}$rest]
+    } else {
+        return ""
+    }
+    return [expr {[file isdirectory $d] ? [file normalize $d] : ""}]
 }
 
 proc qc::lang::go::pkgDirIn {gm path} {
@@ -959,6 +1212,17 @@ proc qc::lang::go::pkgDoc {lines L} {
     return $doc
 }
 
+# Texto antes de at para achar "x.Nome", inclusive em cadeias quebradas
+# em linhas (o go exige o ponto no fim da linha):
+#     return unsafe.ApplyOrErr0(f).
+#         MaybeFailWith(...)
+# Pega até 40 linhas antes (argumentos de várias linhas, como funções
+# anônimas, ficam entre os parênteses) e junta o ponto ao nome seguinte.
+proc qc::lang::go::exprBefore {at} {
+    set s [$::qc::ed get "$at linestart - 40 lines" $at]
+    return [regsub -all {\.[ \t]*\n\s*} $s .]
+}
+
 # hook defsAt: "pacote.Nome" no pacote importado; "x.Nome" nos campos e
 # métodos (inclusive promovidos) do tipo de x, que pode ser uma cadeia
 # (r.URL.Query); sem saber o tipo, os campos/métodos com esse nome no
@@ -966,7 +1230,7 @@ proc qc::lang::go::pkgDoc {lines L} {
 # pacote atual, o próprio pacote importado ou a "builtin".
 proc qc::lang::go::defsAt {name at} {
     set ed $::qc::ed
-    set before [$ed get "$at linestart" $at]
+    set before [exprBefore $at]
     if {[string index $before end] eq "."} {
         set v [evalChain [chain [string range $before 0 end-1]] $at]
         if {[lindex $v 0] eq "pkg"} {
@@ -1116,8 +1380,9 @@ proc qc::lang::go::typeMembers {name at} {
 # "x." (ou "a.b().") os campos e métodos do tipo.
 proc qc::lang::go::acMembers {before} {
     variable ID
-    if {[string index $before end] ne "."} {return {}}
     set at [$::qc::ed index "insert -[string length [::qc::acPrefix]]c"]
+    set before [exprBefore $at]
+    if {[string index $before end] ne "."} {return {}}
     set segs [chain [string range $before 0 end-1]]
     if {![llength $segs]} {return {}}
     set v [evalChain $segs $at]
