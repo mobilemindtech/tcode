@@ -229,6 +229,50 @@ Detalhes por linguagem:
   modelos de script, de script com `@Grab` (dependências do Maven Central) e
   de classe com `main`. Se um `@Grab` não resolver, a saída aponta (com link)
   para a linha dele, e o relatório do Ivy fica em cinza.
+  Em projetos Gradle (Grails 7+, ou qualquer projeto Groovy; `lang/groovy-gradle.tcl`),
+  o autocompletar sugere as classes das dependências, da biblioteca do Java
+  e do próprio projeto (`Gson  (com.google.gson)`); ao aceitar uma que ainda
+  não está visível, o `import` entra em ordem entre os outros. Alt+Enter
+  (Editar > Importar nome no cursor) importa o nome no cursor, com um menu se
+  houver mais de um pacote. O classpath vem do próprio Gradle do projeto
+  (`gradlew`, senão `gradle` no PATH, com o `.tcode-env`), rodado em segundo
+  plano com um init script ao abrir o primeiro arquivo; o resultado fica em
+  `~/.cache/qconsole/gradle/` e só é refeito quando `settings.gradle`,
+  `build.gradle`, `gradle.properties` ou `gradle/libs.versions.toml` mudam
+  (ou por Linguagem > Recarregar classpath do Gradle). Se o Gradle falhar, a
+  barra de status aponta o `gradle.log` desse diretório.
+  Depois de `x.` ou `Classe.` (`lang/groovy-members.tcl`), a lista traz os
+  campos, propriedades (`getNome()` → `nome`) e métodos do tipo, com os
+  herdados e os do GDK (`each`, `collect`, `findAll`…, inclusive os módulos de
+  extensão dos jars), com parâmetros e tipo de retorno (`get(int)  Livro` numa
+  `List<Livro>`). O tipo de `x` vem da declaração (`Tipo x`, `def x = new
+  Tipo()`, `def x = expressão`), de campos e parâmetros, de literais, de
+  cadeias (`a.b().c[0].`) e das convenções do Grails: `def livroService` é um
+  `LivroService` do projeto (mesmo sem import), e `params`, `request`,
+  `session`, `flash`… têm o tipo do Grails. As classes das dependências são
+  lidas direto dos `.class` dos jars, sem JVM; a biblioteca do Java vem de um
+  jar que o Gradle grava uma vez por versão no cache.
+  A dica ao passar o mouse e o F12 sobre `x.metodo`, `Classe` e nomes de
+  `import` mostram a documentação (Javadoc/Groovydoc) e abrem o código das
+  dependências e do Java: depois do índice, o Gradle baixa os `-sources.jar`
+  em segundo plano, e o `src.zip` do JDK é usado para as classes do Java; o
+  arquivo é extraído para `~/.cache/qconsole/gradle/src/`. Numa chamada, a
+  sobrecarga é escolhida pelo número e pelo tipo dos argumentos (argumentos
+  nomeados, `render(view: 'x')`, contam como um `Map`).
+  Convenções do Grails (`lang/groovy-grails.tcl`), com os métodos tirados dos
+  próprios jars do projeto:
+  - Domínios (`grails-app/domain` ou `@Entity`): `Livro.` traz os estáticos
+    do GORM (`get`, `list`, `where`, `findAll`, `withTransaction`…, com o tipo
+    do domínio no retorno) e os finders dinâmicos (`findByTitulo`,
+    `findAllByTituloLike`, `countByAutorAndAno`…; Ctrl+Espaço continua um
+    finder já começado); a instância traz `save`, `validate`, `errors`…,
+    `id`, `version` e as propriedades de `hasMany` (`Set<Tipo>`),
+    `belongsTo` e `hasOne`.
+  - Controllers, interceptors e taglibs: os métodos e propriedades dos traits
+    do Grails (`render`, `redirect`, `respond`, `params`, `session`, `out`…)
+    aparecem ao digitar o nome (sem `this.`), com dica e F12.
+  - `g.` (e outros namespaces, como o `static namespace = 'meu'` de uma
+    TagLib do projeto) lista as tags das TagLibs; o F12 abre a tag.
 - **Scheme** — Chez, Guile e Kawa aparecem separados no combo e no menu
   Linguagem: cada um tem o seu interpretador, o seu verificador e as suas
   palavras destacadas. A indentação no estilo Lisp e o formatador são os
@@ -290,10 +334,17 @@ Detalhes por linguagem:
   - **Dica**: assinatura e comentário de documentação; num tipo, os campos
     do struct (ou os métodos da interface) e a lista de métodos, com os
     promovidos; no nome do pacote, a documentação dele.
-  - **Autocompletar**: digitar `.` depois de um pacote importado (ou da
-    biblioteca padrão ainda não importado) lista os nomes exportados; depois
-    de uma variável ou cadeia de tipo conhecido (`r.URL.`), os campos e
-    métodos.
+  - **Autocompletar**: digitar `.` depois de um pacote importado lista os
+    nomes exportados; depois de uma variável ou cadeia de tipo conhecido
+    (`r.URL.`), os campos e métodos.
+  - **Import automático**: `.` depois de um pacote ainda não importado (da
+    biblioteca padrão, do próprio módulo ou das dependências do `go.mod`)
+    também lista os nomes, e aceitar um deles acrescenta o `import`; ao
+    digitar o começo do nome de um pacote, a lista traz os não importados
+    (`json  (encoding/json)`); Alt+Enter importa o pacote no cursor (com um
+    menu quando há mais de um, como `rand`). O import entra como o
+    `goimports` faria: no bloco `import (...)`, em ordem, com a biblioteca
+    padrão separada das outras; um `import "x"` sozinho vira bloco.
   - Arquivos de outro sistema/arquitetura (`_windows.go`, `_arm64.go`…) são
     ignorados.
   - Destaque de verbos de `Printf` (`%d`, `%v`…) e escapes nas strings,
@@ -597,7 +648,11 @@ nenhum formatador externo está instalado), `lint` (verificador embutido: texto 
 lista `{linha coluna mensagem aviso?}`), `run` (substitui a execução, como no
 Markdown), `command` (ajusta a linha de comando da execução/ferramenta),
 `defsAt`, `sigMore`, `tipExtra`, `acMembers`, `unusedSkip` (F12, dica,
-autocompletar e "não usada" sob medida; veja `lang/go.tcl`), `embed`
+autocompletar e "não usada" sob medida; veja `lang/go.tcl`), `acMore`
+(sugestões extras `{rótulo palavra ação}`: o rótulo aparece na lista, a
+palavra é inserida e a ação roda no mesmo desfazer), `importName`
+(Alt+Enter), `tabActive` (a aba ficou ativa ou recebeu um arquivo; veja
+`lang/groovy-gradle.tcl`), `embed`
 (token → faixas `{tag início fim}`; `qc::embedLex <linguagem> <texto>` dá as
 de outra linguagem) e `charTyped` (reage ao caractere digitado, como fechar
 tags; veja `lang/html.tcl`) (as linguagens

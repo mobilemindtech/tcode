@@ -1,5 +1,6 @@
 # Go -- destaque, execução (go run / go test), verificação (go vet),
-# formatação (goimports ou gofmt), autocompletar de membros, dica com
+# formatação (goimports ou gofmt), autocompletar de membros (com import
+# automático de pacotes ainda não importados; Alt+Enter), dica com
 # detalhes (campos de structs, métodos de tipos, documentação) e F12 para o
 # código, inclusive da biblioteca padrão e dos módulos baixados.
 #
@@ -1110,8 +1111,9 @@ proc qc::lang::go::typeMembers {name at} {
     return [list "$pkg$tn" $items]
 }
 
-# hook acMembers: depois de "pacote." os nomes exportados do pacote; depois
-# de "x." (ou "a.b().") os campos e métodos do tipo.
+# hook acMembers: depois de "pacote." os nomes exportados do pacote (se o
+# pacote ainda não foi importado, o import entra ao aceitar); depois de
+# "x." (ou "a.b().") os campos e métodos do tipo.
 proc qc::lang::go::acMembers {before} {
     variable ID
     if {[string index $before end] ne "."} {return {}}
@@ -1119,12 +1121,20 @@ proc qc::lang::go::acMembers {before} {
     set segs [chain [string range $before 0 end-1]]
     if {![llength $segs]} {return {}}
     set v [evalChain $segs $at]
+    set add ""
     if {$v eq "" && [llength $segs] == 1 && ![lindex $segs 0 1]} {
-        # pacote da biblioteca padrão ainda não importado
-        set gr [dict get [env] GOROOT]
+        # pacote ainda não importado (biblioteca padrão, o próprio módulo ou
+        # as dependências do go.mod): o import entra ao aceitar
         set q [lindex $segs 0 0]
-        if {$gr ne "" && [file isdirectory [file join $gr src $q]]} {
-            set v [list pkg [file join $gr src $q]]
+        if {![localName $q]} {
+            foreach p [importCands $q] {
+                set d [pkgDir $p]
+                if {$d ne ""} {
+                    set v [list pkg $d]
+                    set add $p
+                    break
+                }
+            }
         }
     }
     set out {}
@@ -1133,7 +1143,11 @@ proc qc::lang::go::acMembers {before} {
             foreach d [pkgDefs [lindex $v 1]] {
                 set n [lindex $d 2]
                 if {[lindex $d 9] in {func type var const} && [string is upper [string index $n 0]]} {
-                    lappend out $n
+                    if {$add ne ""} {
+                        lappend out [list $n $n [list ::qc::lang::go::addImport $add]]
+                    } else {
+                        lappend out $n
+                    }
                 }
             }
         }
@@ -1219,4 +1233,258 @@ proc qc::lang::go::command {kind t cmd path wd} {
         }
     }
     return $cmd
+}
+
+# --- import automático ----------------------------------------------------------
+# Catálogo nome do pacote -> caminhos de import: biblioteca padrão (GOROOT),
+# pacotes do próprio módulo e das dependências do go.mod (require/replace).
+# Usado ao aceitar um membro de pacote não importado ("strings.ToUpper"),
+# ao completar o nome de um pacote e no Alt+Enter.
+
+namespace eval qc::lang::go {
+    variable CAT ;# CAT(std) / CAT(<go.mod>) = {chave dict nome -> caminhos}
+    array set CAT {}
+    variable catSkip {internal vendor testdata cmd example examples _examples}
+}
+
+# Pastas com pacotes (arquivos .go que não são _test) abaixo de base:
+# lista de caminhos relativos ("" = a própria base). internal=1 aceita
+# pastas internal (do próprio módulo).
+proc qc::lang::go::pkgDirsUnder {base {internal 0} {max 3000}} {
+    variable catSkip
+    set out {}
+    set todo [list ""]
+    while {[llength $todo] && [llength $out] < $max} {
+        set todo [lassign $todo rel]
+        set d [expr {$rel eq "" ? $base : [file join $base $rel]}]
+        foreach f [glob -nocomplain -directory $d -types f *.go] {
+            if {![string match *_test.go $f]} {
+                lappend out $rel
+                break
+            }
+        }
+        foreach sub [lsort [glob -nocomplain -directory $d -types d *]] {
+            set t [file tail $sub]
+            if {[string match {[._]*} $t] || $t in {vendor testdata}} {continue}
+            if {$t in $catSkip && !($internal && $t eq "internal")} {continue}
+            lappend todo [expr {$rel eq "" ? $t : "$rel/$t"}]
+        }
+    }
+    return $out
+}
+
+proc qc::lang::go::catAdd {dv name path} {
+    upvar 1 $dv d
+    if {$name eq "" || $name eq "main"} {return}
+    if {![dict exists $d $name] || $path ni [dict get $d $name]} {dict lappend d $name $path}
+}
+
+# dict nome -> caminhos da biblioteca padrão (uma vez).
+proc qc::lang::go::stdCatalog {} {
+    variable CAT
+    set gr [dict get [env] GOROOT]
+    if {[info exists CAT(std)] && [lindex $CAT(std) 0] eq $gr} {return [lindex $CAT(std) 1]}
+    set d [dict create]
+    if {$gr ne ""} {
+        foreach rel [pkgDirsUnder [file join $gr src]] {
+            if {$rel ne ""} {catAdd d [guessName $rel] $rel}
+        }
+    }
+    set CAT(std) [list $gr $d]
+    return $d
+}
+
+# dict nome -> caminhos do módulo do go.mod gm e das dependências dele.
+proc qc::lang::go::modCatalog {gm} {
+    variable CAT
+    if {$gm eq "" || [catch {file mtime $gm} mt]} {return {}}
+    if {[info exists CAT($gm)] && [lindex $CAT($gm) 0] == $mt} {return [lindex $CAT($gm) 1]}
+    set d [dict create]
+    set root [file dirname $gm]
+    lassign [goMod $gm] mod reqs reps
+    if {$mod ne ""} {
+        foreach rel [pkgDirsUnder $root 1] {
+            set dir [expr {$rel eq "" ? $root : [file join $root $rel]}]
+            catAdd d [pkgName $dir] [expr {$rel eq "" ? $mod : "$mod/$rel"}]
+        }
+    }
+    dict for {m v} $reqs {
+        if {[dict exists $reps $m]} {
+            lassign [dict get $reps $m] to tv
+            if {[string match .* $to] || [file pathtype $to] eq "absolute"} {
+                set dir [file join $root $to]
+            } else {
+                set dir [modDir $to $tv]
+            }
+        } else {
+            set dir [modDir $m $v]
+        }
+        if {![file isdirectory $dir]} {continue}
+        foreach rel [pkgDirsUnder $dir 0 1500] {
+            set p [expr {$rel eq "" ? $m : "$m/$rel"}]
+            catAdd d [guessName $p] $p
+        }
+    }
+    set CAT($gm) [list $mt $d]
+    return $d
+}
+
+proc qc::lang::go::curGoMod {} {
+    if {![curSaved]} {return ""}
+    return [::qc::findUp [file dirname $::qc::file] go.mod]
+}
+
+# Caminhos de import de um pacote chamado name que ainda não está
+# importado: biblioteca padrão, o próprio módulo, dependências (os mais
+# curtos primeiro em cada grupo).
+proc qc::lang::go::importCands {name} {
+    set out {}
+    foreach src [list [stdCatalog] [modCatalog [curGoMod]]] {
+        if {[dict exists $src $name]} {
+            foreach p [lsort -command {apply {{a b} {
+                    expr {[string length $a] - [string length $b]}}}} [dict get $src $name]] {
+                if {$p ni $out} {lappend out $p}
+            }
+        }
+    }
+    set have [lmap {a p} [imports [$::qc::ed get 1.0 end-1c]] {set p}]
+    return [lmap p $out {if {$p in $have} {continue}; set p}]
+}
+
+# O nome é uma variável/parâmetro/função do arquivo (então "x." não é pacote).
+proc qc::lang::go::localName {q} {
+    set N [::qc::reQuote $q]
+    set text [$::qc::ed get 1.0 end-1c]
+    foreach re [list "\\m$N\\s*(?:,\[^\\n=\]*)?:=" "\\m(?:var|const|func|type)\\s+$N\\M" \
+            "\[(,\]\\s*$N\\s+\[\[:alpha:\]*\\\[\]" "\\mrange\\s+$N\\M" "\\m$N\\s*,\[^\\n\]*\\mrange\\M"] {
+        if {[regexp -- $re $text]} {return 1}
+    }
+    return 0
+}
+
+proc qc::lang::go::isStd {path} {
+    return [expr {[string first . [lindex [split $path /] 0]] < 0}]
+}
+
+# Acrescenta import "path" ao editor, como o goimports: no bloco import (...)
+# em ordem, a biblioteca padrão separada das outras por uma linha em branco.
+proc qc::lang::go::addImport {path} {
+    set ed $::qc::ed
+    set text [$ed get 1.0 end-1c]
+    foreach {a p} [imports $text] {
+        if {$p eq $path} {return}
+    }
+    set lines [split $text \n]
+    set spec "\"$path\""
+    set std [isStd $path]
+    set blk 0
+    set end 0
+    set single {}
+    set pkgLine 0
+    set i 0
+    foreach l $lines {
+        incr i
+        if {!$pkgLine && [regexp {^package[ \t]} $l]} {set pkgLine $i}
+        if {!$blk && [regexp {^import[ \t]*\([ \t]*$} $l]} {
+            set blk $i
+        } elseif {$blk && !$end && [regexp {^[ \t]*\)} $l]} {
+            set end $i
+        } elseif {[regexp {^import[ \t]+((?:[[:alnum:]_.]+[ \t]+)?"[^"]+")} $l -> sp]} {
+            lappend single $i $sp
+        }
+    }
+    if {$blk && $end} {
+        # linhas do bloco: posição pela ordem, dentro do grupo certo
+        set at ""
+        set lastSame 0
+        set lastStd 0
+        set firstOther 0
+        for {set k [expr {$blk + 1}]} {$k < $end} {incr k} {
+            if {![regexp {"([^"]+)"} [lindex $lines $k-1] -> p]} {continue}
+            if {[isStd $p]} {set lastStd $k} elseif {!$firstOther} {set firstOther $k}
+            if {[isStd $p] != $std} {continue}
+            set lastSame $k
+            if {$at eq "" && [string compare $p $path] > 0} {set at $k}
+        }
+        if {$at ne ""} {
+            $ed insert $at.0 "\t$spec\n"
+        } elseif {$lastSame} {
+            $ed insert [expr {$lastSame + 1}].0 "\t$spec\n"
+        } elseif {$std} {
+            # primeiro da biblioteca padrão: no começo do bloco
+            $ed insert [expr {$blk + 1}].0 [expr {$firstOther ? "\t$spec\n\n" : "\t$spec\n"}]
+        } else {
+            $ed insert $end.0 [expr {$lastStd ? "\n\t$spec\n" : "\t$spec\n"}]
+        }
+    } elseif {[llength $single]} {
+        # import "x" -> bloco com os dois (ou mais)
+        set specs [list $spec]
+        foreach {ln sp} $single {lappend specs $sp}
+        set stdS {}
+        set other {}
+        foreach sp $specs {
+            regexp {"([^"]+)"} $sp -> p
+            if {[isStd $p]} {lappend stdS [list $p $sp]} else {lappend other [list $p $sp]}
+        }
+        set body ""
+        foreach x [lsort -index 0 $stdS] {append body "\t[lindex $x 1]\n"}
+        if {[llength $stdS] && [llength $other]} {append body \n}
+        foreach x [lsort -index 0 $other] {append body "\t[lindex $x 1]\n"}
+        set first [lindex $single 0]
+        set last [lindex $single end-1]
+        $ed delete $first.0 [expr {$last + 1}].0
+        $ed insert $first.0 "import (\n$body)\n"
+    } elseif {$pkgLine} {
+        $ed insert "$pkgLine.0 lineend" "\n\nimport $spec"
+    } else {
+        $ed insert 1.0 "import $spec\n\n"
+    }
+    set ::qc::status "import $spec"
+}
+
+# hook acMore: nomes de pacotes ainda não importados ("json  (encoding/json)").
+proc qc::lang::go::acMore {prefix} {
+    if {[string length $prefix] < 2 || ![string is lower [string index $prefix 0]]} {return {}}
+    set out {}
+    set have [lmap {a p} [imports [$::qc::ed get 1.0 end-1c]] {set p}]
+    foreach src [list [stdCatalog] [modCatalog [curGoMod]]] {
+        dict for {name paths} [dict filter $src key $prefix*] {
+            foreach p $paths {
+                if {$p in $have} {continue}
+                lappend out [list "$name  ($p)" $name [list ::qc::lang::go::addImport $p]]
+                if {[llength $out] >= 200} {return $out}
+            }
+        }
+    }
+    return $out
+}
+
+# Alt+Enter: importa o pacote com o nome no cursor (com vários, um menu).
+proc qc::lang::go::importName {word at} {
+    foreach {a p} [imports [$::qc::ed get 1.0 end-1c]] {
+        if {$a eq $word || ($a eq "" && [guessName $p] eq $word)} {
+            set ::qc::status "$word já está importado ($p)"
+            return
+        }
+    }
+    set cands [importCands $word]
+    if {![llength $cands]} {
+        set ::qc::status "Pacote $word não encontrado (biblioteca padrão, módulo e go.mod)"
+        return
+    }
+    if {[llength $cands] == 1} {
+        ::qc::atomic [list ::qc::lang::go::addImport [lindex $cands 0]]
+        return
+    }
+    set ed $::qc::ed
+    set m .imppop
+    destroy $m
+    menu $m -tearoff 0
+    foreach p $cands {
+        $m add command -label $p -command [list ::qc::atomic [list ::qc::lang::go::addImport $p]]
+    }
+    set bb [$ed bbox $at]
+    if {![llength $bb]} {set bb {0 0 0 0}}
+    tk_popup $m [expr {[winfo rootx $ed] + [lindex $bb 0]}] \
+        [expr {[winfo rooty $ed] + [lindex $bb 1] + [lindex $bb 3]}]
 }

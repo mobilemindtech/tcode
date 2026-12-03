@@ -66,8 +66,11 @@
 # da execução/ferramenta), defsAt (definições pelo contexto do nome no
 # editor), defsExtra, sigMore (estende a assinatura da dica), tipExtra
 # (linhas a mais na dica), acMembers (membros sugeridos depois de "x."),
-# importFiles, unusedSkip, apiSources, apiParse, defQual (ver as embutidas
-# e lang/go.tcl; as três últimas montam o índice de biblioteca usado na
+# acMore (sugestões extras com rótulo e ação ao aceitar, ex.: classes com
+# import automático), importName (Alt+Enter: importa o nome no cursor),
+# tabActive (a aba ficou ativa), importFiles, unusedSkip, apiSources,
+# apiParse, defQual (ver as embutidas e lang/go.tcl; as três últimas
+# montam o índice de biblioteca usado na
 # dica e no F12), embed (tag texto -> {{tag início fim} ...}; qc::embedLex
 # colore com outra linguagem), charTyped (caractere digitado; 1 = tratado;
 # ver lang/html.tcl).
@@ -664,6 +667,7 @@ proc qc::buildMenus {} {
     $m add separator
     $m add command -label "Completar palavra" -accelerator Ctrl+Espaço -command {focus $::qc::ed; qc::acShow 1}
     $m add checkbutton -label "Sugerir ao digitar" -variable ::qc::cfg(autocomp)
+    $m add command -label "Importar nome no cursor" -accelerator Alt+Enter -command qc::importAtCursor
     $m add separator
     $m add command -label "Selecionar próxima ocorrência" -accelerator Ctrl+D -command {focus $::qc::ed; qc::selectNext}
     $m add command -label "Selecionar todas as ocorrências" -accelerator Alt+F3 \
@@ -696,6 +700,10 @@ proc qc::buildMenus {} {
         $m add separator
         $m add command -label "Indicar implementação de Scheme no arquivo" \
             -command ::qc::lang::scheme::writeHeader
+    }
+    if {[info commands ::qc::gradle::reloadCurrent] ne ""} {
+        $m add separator
+        $m add command -label "Recarregar classpath do Gradle" -command ::qc::gradle::reloadCurrent
     }
 
     set m [menu .mb.script -tearoff 0]
@@ -936,6 +944,8 @@ proc qc::setupBindings {} {
         <Control-braceright> qc::unfoldCursor
         <F8>                qc::lint
         <F12>               qc::goToDefinition
+        <Alt-Return>        qc::importAtCursor
+        <Alt-KP_Enter>      qc::importAtCursor
         <Control-F12>       qc::typeMembers
         <Shift-F6>          qc::renameSymbol
         <Control-p>         qc::quickOpen
@@ -4346,7 +4356,7 @@ proc qc::deleteFwd {} {
 
 namespace eval qc {
     variable AC ;# popup: on, start (índice do início da palavra)...
-    array set AC {on 0 start "" items {} after "" buf {} kw {} proj {} mem {}}
+    array set AC {on 0 start "" items {} after "" buf {} kw {} proj {} mem {} more {} moreMap {}}
     variable PX ;# PX(<arquivo>) = {mtime ext palavras}
     array set PX {}
     variable PW ;# PW(<ext>,<palavra>) = nº de arquivos com ela
@@ -4482,6 +4492,7 @@ proc qc::acPrefix {} {
 # O hook acMembers da linguagem recebe o texto da linha antes da palavra e
 # devolve os membros possíveis (ex.: depois de "fmt." no Go, "p->" no C);
 # se houver, só eles são sugeridos.
+# Cada membro é uma palavra ou {rótulo palavra ação} (como no acMore).
 proc qc::acPool {} {
     variable AC
     variable ed
@@ -4490,14 +4501,37 @@ proc qc::acPool {} {
     variable PS
     variable TB
     set AC(mem) {}
+    set AC(more) {}
+    set AC(moreMap) [dict create]
     set h [hook acMembers]
     if {$h ne ""} {
         if {[catch {$h [$ed get "$AC(start) linestart" $AC(start)]} mem]} {
             set mem {}
         }
         if {[llength $mem]} {
-            set AC(mem) $mem
+            # itens {rótulo palavra ação}, como no acMore, ou só palavras
+            foreach x $mem {
+                if {[llength $x] == 3} {
+                    lassign $x lbl w cmd
+                    if {[dict exists $AC(moreMap) $lbl]} {continue}
+                    dict set AC(moreMap) $lbl [list $w $cmd]
+                    set x $lbl
+                }
+                lappend AC(mem) $x
+            }
             return
+        }
+    }
+    # hook acMore: {rótulo palavra ação} -- o rótulo aparece na lista, a
+    # palavra é inserida e a ação (se houver) roda junto, no mesmo desfazer
+    set h [hook acMore]
+    if {$h ne ""} {
+        if {[catch {$h [$ed get $AC(start) insert]} more]} {set more {}}
+        foreach x $more {
+            lassign $x lbl w cmd
+            if {[dict exists $AC(moreMap) $lbl]} {continue}
+            dict set AC(moreMap) $lbl [list $w $cmd]
+            lappend AC(more) $lbl
         }
     }
     set re [acWordRe]
@@ -4544,11 +4578,20 @@ proc qc::acFilter {} {
     set g [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} $p]*
     set exact {}
     set rest {}
-    set srcs [expr {[llength $AC(mem)] ? "mem" : {buf kw proj}}]
+    set srcs [expr {[llength $AC(mem)] ? "mem" : {more buf kw proj}}]
     foreach src $srcs {
         foreach w [lsearch -all -inline -glob -nocase $AC($src) $g] {
-            if {$w eq $p || [info exists seen($w)]} {continue}
-            set seen($w) 1
+            if {$src eq "more"} {
+                # vêm antes das palavras do arquivo, que não se repetem;
+                # sem rótulo, só se a palavra ainda não apareceu
+                set word [lindex [dict get $AC(moreMap) $w] 0]
+                if {$word eq $p && $w eq $word} {continue}
+                if {$w eq $word && [info exists seen($word)]} {continue}
+                set seen($word) 1
+            } else {
+                if {$w eq $p || [info exists seen($w)]} {continue}
+                set seen($w) 1
+            }
             if {[string match $g $w]} {lappend exact $w} else {lappend rest $w}
             if {[array size seen] >= 300} {break}
         }
@@ -4656,11 +4699,33 @@ proc qc::acAccept {{i ""}} {
     acHide
     focus $ed
     if {$w eq "" || [$ed compare insert < $AC(start)]} {return}
+    set cmd ""
+    if {[dict exists $AC(moreMap) $w]} {lassign [dict get $AC(moreMap) $w] w cmd}
     atomic {
         $ed delete $AC(start) insert
         $ed insert insert $w
+        if {$cmd ne ""} {
+            if {[catch {uplevel #0 $cmd} err]} {set ::qc::status $err}
+        }
     }
     $ed see insert
+}
+
+# Alt+Enter: importa o nome no cursor (hook importName da linguagem).
+proc qc::importAtCursor {} {
+    variable ed
+    focus $ed
+    set h [hook importName]
+    if {$h eq ""} {
+        set ::qc::status "[lget name] não tem importação automática"
+        return
+    }
+    set wd [wordAt insert]
+    if {![llength $wd]} {
+        set ::qc::status "Nenhum nome no cursor"
+        return
+    }
+    if {[catch {$h [lindex $wd 0] [lindex $wd 1]} err]} {set ::qc::status $err}
 }
 
 # <KeyPress> do editor (bindtag QcComp, antes das demais).
@@ -6852,6 +6917,7 @@ proc qc::activateTab {w {quiet 0}} {
     acSched $w
     unusedSched 100
     gitRefresh $w
+    tabActiveHook
     $host.sy set {*}[$w yview]
     $host.sx set {*}[$w xview]
     if {[winfo ismapped [fb]]} {markAll}
@@ -7687,6 +7753,14 @@ proc qc::openFile {{path ""} {preview 0}} {
     addRecent $file
     treeReveal
     set ::qc::status "Aberto: $file"
+    tabActiveHook
+}
+
+# hook tabActive: a aba ficou ativa ou recebeu um arquivo (ex.: preparar o
+# índice do projeto em segundo plano).
+proc qc::tabActiveHook {} {
+    set h [hook tabActive]
+    if {$h ne ""} {catch {$h}}
 }
 
 proc qc::save {} {
