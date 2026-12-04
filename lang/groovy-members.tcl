@@ -1259,8 +1259,16 @@ proc qc::jvm::sourceFor {root fqn} {
     } else {
         return ""
     }
+    if {$sj ne "" && [file isdirectory $sj]} {
+        # árvore de fontes (ex.: o Kawa compilado do próprio repositório)
+        foreach ext {.java .groovy} {
+            set f [file join $sj $outer$ext]
+            if {[file isfile $f]} {return $f}
+        }
+        return ""
+    }
     if {$sj eq "" || ![file isfile $sj]} {return ""}
-    set base [file join [file dirname [::qc::gradle::cacheDir $root]] src $tag]
+    set base [file join [::qc::gradle::cacheBase] gradle src $tag]
     foreach ext {.java .groovy} {
         set dest [file join $base $outer$ext]
         if {[file isfile $dest]} {return $dest}

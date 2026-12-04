@@ -239,7 +239,7 @@ Detalhes por linguagem:
   plano com um init script ao abrir o primeiro arquivo; o resultado fica em
   `~/.cache/qconsole/gradle/` e só é refeito quando `settings.gradle`,
   `build.gradle`, `gradle.properties` ou `gradle/libs.versions.toml` mudam
-  (ou por Linguagem > Recarregar classpath do Gradle). Se o Gradle falhar, a
+  (ou por Linguagem > Recarregar classpath (Gradle, Kawa)). Se o Gradle falhar, a
   barra de status aponta o `gradle.log` desse diretório.
   Depois de `x.` ou `Classe.` (`lang/groovy-members.tcl`), a lista traz os
   campos, propriedades (`getNome()` → `nome`) e métodos do tipo, com os
@@ -283,7 +283,8 @@ Detalhes por linguagem:
   2. shebang: `#!/usr/bin/env guile`, `#!/usr/bin/env -S kawa`,
      `#!/usr/bin/scheme --script`;
   3. pistas no código: `(use-modules …)`/`(ice-9 …)` → Guile,
-     `(chezscheme)` → Chez, `(kawa …)`, `define-simple-class`, `module-name` → Kawa;
+     `(chezscheme)` → Chez, `(kawa …)`, `define-simple-class`, `module-name`,
+     `(import (class java.util …))` e as diretivas `;;> using` → Kawa;
   4. sem nada disso, a primeira instalada na ordem Chez, Guile, Kawa.
 
   Linguagem > Indicar implementação de Scheme no arquivo grava (ou atualiza) o
@@ -298,6 +299,53 @@ Detalhes por linguagem:
   `foreign-ref`, `foreign-null`…) e a depuração (`trace`, `untrace`, `time`,
   `disassemble`). A pilha de exceções Java aponta para a linha do script, e os
   quadros internos (`gnu.`, `kawa.`, `java.`) e o relatório do `time` ficam em cinza.
+
+  API Java no Kawa (`lang/scheme-kawa.tcl`, com as mesmas peças do Groovy, sem
+  servidor de linguagem):
+  - `dono:` abre os membros do tipo do dono, com parâmetros e retorno:
+    `(sb:` (métodos), `(java.lang.Math:` e `(Classe:` (estáticos e `new`),
+    `((sb:toString):`, `("abc":` (um `istring`), `obj:` fora de chamada
+    (campos, propriedades e métodos). O tipo vem das anotações
+    (`(define x ::ArrayList …)`, `(lambda (f ::java.io.File) …)`,
+    `(let ((xs ::java.util.List[String] …)) …)`), dos construtores
+    (`(java.lang.StringBuilder "a")`, `(Classe:new)`, `(make Classe)`,
+    `(as Classe x)`), do retorno dos métodos e do `::Tipo` de retorno das
+    funções do arquivo, dos campos de `define-simple-class` e de `this`.
+    Os aliases do Kawa (`String`, `list`, `vector`, `integer`…) valem como as
+    classes que representam.
+  - `::` abre os tipos (primitivos, aliases do Kawa, `define-alias` e classes
+    importadas; com um prefixo, também as classes do classpath). Nomes com
+    maiúscula sugerem as classes do classpath (`ArrayList  (java.util)`) e,
+    ao aceitar, o import entra no `(import (class java.util …))` do pacote ou
+    num `(import (class pacote Nome))` novo depois do último import; Alt+Enter
+    importa o nome no cursor. `java.util.Arr…` completa pacotes e nomes
+    qualificados.
+  - A dica e o F12 sobre `dono:metodo` (com a sobrecarga pelo número de
+    argumentos), `Classe`, `java.util.Classe` e nomes do `(import (class …))`
+    mostram o Javadoc e abrem o código: `src.zip` do JDK, `-sources.jar` das
+    dependências e, para o Kawa compilado do próprio repositório
+    (`<repo>/build/install/kawa`), os fontes Java do repositório.
+
+  O classpath: num projeto Gradle (com o plugin do Kawa, que põe o `kawa.jar`
+  no `compileClasspath`, ou não), o mesmo índice do Groovy. Fora dele, os jars
+  do Kawa achado como interpretador (`lib/kawa.jar` e os `kawa-*.jar`), os do
+  `CLASSPATH` (com o `.tcode-env`) e as diretivas do `bin/kawa` no começo do
+  arquivo:
+
+  ```scheme
+  ;;> using dep com.google.code.gson:gson:2.11.0
+  ;;> using repo https://repo.example.com/maven2
+  ;;> using classpath lib/extra.jar
+  ```
+
+  As dependências são resolvidas pelo `lib/deps/kawa-deps.jar` do Kawa, no
+  mesmo cache do `bin/kawa` (`~/.cache/kawa/deps`; uma resolve para os dois).
+  Um pequeno programa Java (rodado pelo `java` do `JAVA_HOME` ou do PATH, em
+  segundo plano) lê as classes dos jars e da biblioteca do Java para
+  `~/.cache/qconsole/kawa/`, e depois procura os `-sources.jar` (no `~/.m2`,
+  no cache do Gradle ou baixados dos repositórios; `KAWA_DEPS_OFFLINE=yes`
+  não baixa). O índice é refeito quando as diretivas, os jars ou o
+  `CLASSPATH` mudam, ou por Linguagem > Recarregar classpath (Gradle, Kawa).
 - **Markdown** — o leitor embutido cobre o CommonMark usual e as extensões
   do GitHub mais comuns: títulos (`#` e sublinhados), ênfase, `código`,
   ~~riscado~~, listas (aninhadas, numeradas, de tarefas `- [ ]`), citações,

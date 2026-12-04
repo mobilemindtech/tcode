@@ -238,15 +238,18 @@ proc qc::gradle::currentRoot {} {
     return [root [file dirname [file normalize $::qc::file]]]
 }
 
-proc qc::gradle::cacheDir {root} {
+# ~/.cache/qconsole (ou $XDG_CACHE_HOME/qconsole).
+proc qc::gradle::cacheBase {} {
     if {[info exists ::env(XDG_CACHE_HOME)] && $::env(XDG_CACHE_HOME) ne ""} {
-        set base $::env(XDG_CACHE_HOME)
-    } else {
-        set base [file join [::qc::homeDir] .cache]
+        return [file join $::env(XDG_CACHE_HOME) qconsole]
     }
+    return [file join [::qc::homeDir] .cache qconsole]
+}
+
+proc qc::gradle::cacheDir {root} {
     # tclint-disable-next-line command-args
     set id [format %08x [zlib crc32 [encoding convertto utf-8 $root]]]
-    set d [file join $base qconsole gradle "[file tail $root]-$id"]
+    set d [file join [cacheBase] gradle "[file tail $root]-$id"]
     file mkdir $d
     return $d
 }
@@ -343,9 +346,10 @@ proc qc::gradle::sourcesDone {root st code out err} {
     set ::qc::status "Gradle: fontes de [dict size $G($root,srcjar)] dependências prontos ([file tail $root])"
 }
 
-proc qc::gradle::loadSources {root} {
+# dir: pasta do índice (padrão: a do projeto Gradle; ver lang/scheme-kawa.tcl).
+proc qc::gradle::loadSources {root {dir ""}} {
     variable G
-    set dir [cacheDir $root]
+    if {$dir eq ""} {set dir [cacheDir $root]}
     set f [file join $dir sources.txt]
     set sf [file join $dir sstamp]
     if {![file isfile $f] || ![file isfile $sf]} {return}
@@ -407,9 +411,9 @@ proc qc::gradle::done {root st code out err} {
     after 100 [list qc::gradle::ensure $root]
 }
 
-proc qc::gradle::loadCache {root} {
+proc qc::gradle::loadCache {root {dir ""}} {
     variable G
-    set dir [cacheDir $root]
+    if {$dir eq ""} {set dir [cacheDir $root]}
     set f [file join $dir classes.txt]
     set sf [file join $dir stamp]
     if {![file isfile $f] || ![file isfile $sf]} {return}
@@ -447,6 +451,11 @@ proc qc::gradle::reloadCurrent {} {
     variable G
     variable S
     set root [currentRoot]
+    if {$root eq "" && $::qc::lang eq "scheme-kawa" && [info commands ::qc::kawa::reloadCurrent] ne ""} {
+        # Kawa fora de um projeto Gradle (lang/scheme-kawa.tcl)
+        ::qc::kawa::reloadCurrent
+        return
+    }
     if {$root eq ""} {
         set ::qc::status "O arquivo atual não está num projeto Gradle"
         return

@@ -858,7 +858,7 @@ proc qc::buildMenus {} {
     }
     if {[info commands ::qc::gradle::reloadCurrent] ne ""} {
         $m add separator
-        $m add command -label "Recarregar classpath do Gradle" -command ::qc::gradle::reloadCurrent
+        $m add command -label "Recarregar classpath (Gradle, Kawa)" -command ::qc::gradle::reloadCurrent
     }
     if {[info commands ::qc::lang::go::diagnose] ne ""} {
         $m add separator
@@ -16712,7 +16712,8 @@ namespace eval qc::lang::scheme {
 #   ;; Local Variables: ... geiser-scheme: guile ... ;; End:   (no fim)
 #   #!/usr/bin/env guile  |  #!/usr/bin/scheme --script  |  #!/usr/bin/env kawa
 # ou, sem isso, pistas no código: (use-modules ...)/(ice-9 ...) = Guile,
-# (chezscheme) = Chez, (kawa ...), define-simple-class, module-name = Kawa.
+# (chezscheme) = Chez, (kawa ...), define-simple-class, module-name,
+# (import (class java.util ...)) e as diretivas ";;> using" = Kawa.
 proc qc::lang::scheme::detect {data path} {
     variable dialectNames
     set lines [split [string range $data 0 2000] \n]
@@ -16736,6 +16737,9 @@ proc qc::lang::scheme::detect {data path} {
     if {[regexp {\((?:use-modules|define-module)\M|\(ice-9 } $code]} {return scheme-guile}
     if {[regexp {\(chezscheme\)} $code]} {return scheme-chez}
     if {[regexp {\(kawa [-\w]+\)|\((?:define-simple-class|module-name|define-alias)\M} $code]} {
+        return scheme-kawa
+    }
+    if {[regexp {\(class [[:alpha:]][\w.]*\.[\w]+[\s)]|(?:^|\n);;> using } $code]} {
         return scheme-kawa
     }
     return ""
