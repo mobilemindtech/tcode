@@ -131,7 +131,7 @@ namespace eval qc {
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
         terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
         pretty 1 mdpreview 1 mdonly 0 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
-        split {} difforient horizontal diffws 0
+        split {} difforient horizontal diffws 0 diffmid 1
         rulers {80 120} rulerson 1 indentguides 1
         treehidden 1 treehide {.git .hg .svn .DS_Store __pycache__ node_modules build target dist _build}
         theme darcula
@@ -774,7 +774,7 @@ proc qc::buildMenus {} {
     . configure -menu .mb
 
     set m [menu .mb.file -tearoff 0]
-    .mb add cascade -label Arquivo -menu $m
+    .mb add cascade -label Arquivo -underline 0 -menu $m
     $m add command -label "Novo" -accelerator Ctrl+N -command qc::newFile
     $m add cascade -label "Novo a partir de modelo" -menu [menu $m.tpl -tearoff 0]
     $m add command -label "Abrir…" -accelerator Ctrl+O -command qc::openFile
@@ -802,7 +802,7 @@ proc qc::buildMenus {} {
     updateRecentMenu
 
     set m [menu .mb.edit -tearoff 0]
-    .mb add cascade -label Editar -menu $m
+    .mb add cascade -label Editar -underline 0 -menu $m
     $m add command -label "Desfazer" -accelerator Ctrl+Z -command {qc::editCmd undo}
     $m add command -label "Refazer" -accelerator Ctrl+Y -command {qc::editCmd redo}
     $m add separator
@@ -815,6 +815,8 @@ proc qc::buildMenus {} {
     $m add command -label "Mover linha para cima" -accelerator Ctrl+Shift+↑ -command {qc::moveLines -1}
     $m add command -label "Mover linha para baixo" -accelerator Ctrl+Shift+↓ -command {qc::moveLines 1}
     $m add command -label "Comentar/descomentar" -accelerator Ctrl+/ -command qc::toggleComment
+    $m add command -label "Maiúsculas" -accelerator Ctrl+Shift+U -command {qc::changeCase toupper}
+    $m add command -label "Minúsculas" -accelerator Ctrl+U -command {qc::changeCase tolower}
     $m add command -label "Formatar código" -accelerator Ctrl+Shift+F -command qc::formatCode
     $m add checkbutton -label "Formatar ao salvar"
     $m add command -label "Verificar código (linter)" -accelerator F8 -command qc::lint
@@ -830,7 +832,7 @@ proc qc::buildMenus {} {
     $m add separator
     $m add command -label "Localizar…" -accelerator Ctrl+F -command {qc::showFind 0}
     $m add command -label "Substituir…" -accelerator Ctrl+H -command {qc::showFind 1}
-    $m add command -label "Procurar em arquivos…" -accelerator Ctrl+Alt+F -command qc::findInFiles
+    $m add command -label "Procurar em arquivos…" -accelerator Ctrl+Shift+P -command qc::findInFiles
     $m add command -label "Localizar próximo" -accelerator F3 -command {qc::findNext 1}
     $m add command -label "Localizar anterior" -accelerator Shift+F3 -command {qc::findNext 0}
     $m add command -label "Ir para arquivo…" -accelerator Ctrl+P -command qc::quickOpen
@@ -846,7 +848,7 @@ proc qc::buildMenus {} {
     $m add command -label "Desfazer em arquivos" -state disabled -command qc::rnUndoLast
 
     set m [menu .mb.lang -tearoff 0]
-    .mb add cascade -label Linguagem -menu $m
+    .mb add cascade -label Linguagem -underline 0 -menu $m
     foreach id $langs {
         $m add radiobutton -label [lget name $id] -value $id -variable ::qc::langSel \
             -command [list qc::setLang $id]
@@ -867,7 +869,7 @@ proc qc::buildMenus {} {
     }
 
     set m [menu .mb.script -tearoff 0]
-    .mb add cascade -label Executar -menu $m
+    .mb add cascade -label Executar -underline 1 -menu $m
     $m add command -label "Executar" -accelerator Ctrl+R -command {qc::run 0}
     $m add command -label "Executar seleção" -accelerator Ctrl+Shift+R -command {qc::run 1}
     $m add command -label "Interromper" -accelerator Ctrl+Break -command qc::stop -state disabled
@@ -883,7 +885,7 @@ proc qc::buildMenus {} {
     $m add command -label "Opções de execução…" -accelerator Ctrl+E -command qc::optionsDialog
 
     set m [menu .mb.view -tearoff 0]
-    .mb add cascade -label Exibir -menu $m
+    .mb add cascade -label Exibir -underline 2 -menu $m
     $m add command -label "Aumentar fonte" -accelerator Ctrl++ -command {qc::zoom 1}
     $m add command -label "Diminuir fonte" -accelerator Ctrl+- -command {qc::zoom -1}
     $m add command -label "Fonte padrão" -accelerator Ctrl+0 -command {qc::zoom 0}
@@ -931,9 +933,10 @@ proc qc::buildMenus {} {
     $m add command -label "Comando do terminal…" -command qc::termDialog
 
     set m [menu .mb.git -tearoff 0]
-    .mb add cascade -label Git -menu $m
+    .mb add cascade -label Git -underline 0 -menu $m
     $m add command -label "Comparar com o HEAD" -accelerator Ctrl+Alt+D -command qc::diffHead
     $m add command -label "Comparar com arquivo…" -command qc::diffWithFile
+    $m add command -label "Resolver conflitos…" -accelerator Ctrl+Alt+M -command qc::mergeResolve
     $m add separator
     $m add command -label "Histórico do arquivo" -accelerator Ctrl+Alt+H -command {qc::gitHistory 0}
     $m add command -label "Histórico do repositório" -command {qc::gitHistory 1}
@@ -942,7 +945,7 @@ proc qc::buildMenus {} {
         -command qc::gitToggle
 
     set m [menu .mb.help -tearoff 0]
-    .mb add cascade -label Ajuda -menu $m
+    .mb add cascade -label Ajuda -underline 1 -menu $m
     $m add command -label "Atalhos" -command qc::showShortcuts
     $m add command -label "Sobre" -command qc::about
 
@@ -967,6 +970,47 @@ proc qc::buildMenus {} {
     $m add command -label "Selecionar tudo" -command {$::qc::con tag add sel 1.0 end}
     $m add separator
     $m add command -label "Limpar saída" -command qc::clearConsole
+
+    # letras sublinhadas nos itens (Alt+letra abre o menu da barra; com o
+    # menu aberto, a letra escolhe o item); menus refeitos na hora (recentes,
+    # temas…) ganham as suas ao abrir
+    bind Menu <Map> {+qc::menuUnderline %W}
+}
+
+# Sublinha, em cada item sem -underline, a primeira letra ainda não usada
+# no menu (preferindo o início das palavras).
+proc qc::menuUnderline {m} {
+    if {[catch {$m index end} last] || $last eq "none"} return
+    set used {}
+    for {set i 0} {$i <= $last} {incr i} {
+        if {[$m type $i] in {separator tearoff}} continue
+        set u [$m entrycget $i -underline]
+        if {$u >= 0} {lappend used [string tolower [string index [$m entrycget $i -label] $u]]}
+    }
+    for {set i 0} {$i <= $last} {incr i} {
+        if {[$m type $i] in {separator tearoff}} continue
+        if {[$m entrycget $i -underline] >= 0} continue
+        set lab [$m entrycget $i -label]
+        set cands {}
+        set rest {}
+        for {set k 0} {$k < [string length $lab]} {incr k} {
+            if {![string is alnum [string index $lab $k]]} continue
+            if {$k == 0 || ![string is alnum [string index $lab $k-1]]} {
+                lappend cands $k
+            } else {
+                lappend rest $k
+            }
+        }
+        lappend cands {*}$rest
+        foreach k $cands {
+            set c [string tolower [string index $lab $k]]
+            if {$c ni $used} {
+                lappend used $c
+                $m entryconfigure $i -underline $k
+                break
+            }
+        }
+    }
 }
 
 proc qc::updateTemplateMenu {} {
@@ -1082,6 +1126,7 @@ proc qc::setupBindings {} {
         <Control-Return>    {qc::run 0}
         <Control-Alt-r>     qc::runMain
         <Control-Alt-d>     qc::diffHead
+        <Control-Alt-m>     qc::mergeResolve
         <Control-Alt-h>     {qc::gitHistory 0}
         <Control-R>         {qc::run 1}
         <Control-O>         qc::openFolder
@@ -1116,6 +1161,7 @@ proc qc::setupBindings {} {
         <Control-p>         qc::quickOpen
         <Control-N>         qc::quickOpen
         <Control-Alt-n>     {qc::quickOpen @}
+        <Control-P>         qc::findInFiles
         <Control-Alt-f>     qc::findInFiles
         <Alt-Left>          qc::navBack
         <Control-plus>      {qc::zoom 1}
@@ -1144,6 +1190,9 @@ proc qc::setupBindings {} {
     # com seleção, ←/→ vão para o início/fim dela
     bind QcEdit <Left> {if {[qc::selJump Left %s]} break}
     bind QcEdit <Right> {if {[qc::selJump Right %s]} break}
+    # Ctrl+→ para no fim da última palavra da linha (ver qc::nextWordPos)
+    bind QcEdit <Control-Right> {tk::TextSetCursor %W [qc::nextWordPos %W insert]; break}
+    bind QcEdit <Control-Shift-Right> {tk::TextKeySelect %W [qc::nextWordPos %W insert 1]; break}
     # Home vai ao primeiro caractere não branco (Shift+Home seleciona até ele)
     bind QcEdit <Home> {qc::moveCaret Home 0; %W see insert; break}
     bind QcEdit <Shift-Home> {qc::moveCaret Home 1; %W see insert; break}
@@ -1154,6 +1203,8 @@ proc qc::setupBindings {} {
     bind QcEdit <Shift-Alt-Up> {qc::addCaretLine -1; break}
     bind QcEdit <Shift-Alt-Down> {qc::addCaretLine 1; break}
     bind QcEdit <Control-slash> {qc::toggleComment; break}
+    bind QcEdit <Control-U> {qc::changeCase toupper; break}
+    bind QcEdit <Control-u> {qc::changeCase tolower; break}
     bind QcEdit <<Paste>> {qc::paste %W; break}
     bind QcEdit <Control-MouseWheel> {qc::zoom [expr {%D > 0 ? 1 : -1}]; break}
     bind QcEdit <Button-3> {qc::edPopup %W %x %y %X %Y; break}
@@ -4368,6 +4419,37 @@ proc qc::duplicateLine {} {
     $ed see insert
 }
 
+# Ctrl+Shift+U / Ctrl+U: maiúsculas/minúsculas (how = toupper/tolower) na
+# seleção, ou na palavra do cursor sem seleção; mantém cursor e seleção.
+# Com vários cursores, vale para cada um.
+proc qc::changeCase {how} {
+    variable ed
+    if {[llength $::qc::mcur] && !$::qc::mapplying} {
+        multiApply [list qc::changeCase $how]
+        return
+    }
+    if {[llength [$ed tag ranges sel]]} {
+        set a [$ed index sel.first]
+        set z [$ed index sel.last]
+    } elseif {[llength [set w [wordAt insert]]]} {
+        lassign $w - a z
+    } else {
+        return
+    }
+    set old [$ed get $a $z]
+    set new [string $how $old]
+    if {$new eq $old} return
+    set ins [$ed index insert]
+    set hadSel [llength [$ed tag ranges sel]]
+    atomic {
+        $ed replace $a $z $new
+    }
+    # o tamanho não muda (salvo raras letras Unicode), então os índices valem
+    $ed mark set insert $ins
+    if {$hadSel} {$ed tag add sel $a "$a +[string length $new]c"}
+    $ed see insert
+}
+
 # Ctrl+Shift+↑/↓: move a linha atual (ou as da seleção) uma linha para
 # cima/baixo, mantendo cursor e seleção; um único passo de desfazer.
 proc qc::moveLines {d} {
@@ -6078,35 +6160,62 @@ proc qc::tipShow {w wd x y} {
     tipPlace $w $t $x $a
 }
 
+# Área onde as dicas cabem: a janela principal (o Tk não sabe dos monitores;
+# com dois monitores, "a tela" é o retângulo que contém os dois, com cantos
+# que nenhum monitor mostra), recortada pela tela. {x0 y0 x1 y1}
+proc qc::tipArea {w} {
+    set top [winfo toplevel $w]
+    set x0 [expr {max(0, [winfo rootx $top])}]
+    set y0 [expr {max(0, [winfo rooty $top])}]
+    set x1 [expr {min([winfo screenwidth $top], [winfo rootx $top] + [winfo width $top])}]
+    set y1 [expr {min([winfo screenheight $top], [winfo rooty $top] + [winfo height $top])}]
+    if {$x1 - $x0 < 200 || $y1 - $y0 < 150} {
+        return [list 0 0 [winfo screenwidth $top] [winfo screenheight $top]]
+    }
+    return [list $x0 $y0 $x1 $y1]
+}
+
 # Posiciona a dica t abaixo da linha do índice a (acima, se não couber).
-# A altura fica limitada a metade da tela e a largura à tela.
+# A altura fica limitada a metade da janela e a largura à janela.
 proc qc::tipPlace {w t x a} {
     set bb [$w bbox $a]
     if {![llength $bb]} {set bb [lrange [$w dlineinfo $a] 0 3]}
+    lassign [tipArea $w] x0 y0 x1 y1
     set rx [expr {[winfo rootx $w] + $x + 4}]
     set top [expr {[winfo rooty $w] + [lindex $bb 1]}]
-    set ry [expr {$top + [lindex $bb 3] + 4}]
-    set sw [winfo screenwidth $t]
-    set sh [winfo screenheight $t]
+    set bot [expr {$top + [lindex $bb 3]}]
+    set ry [expr {$bot + 4}]
     set lh [font metrics [$t.t cget -font] -linespace]
-    set maxl [expr {max(5, int($sh / 2 / $lh))}]
+    set maxl [expr {max(5, int(($y1 - $y0) / 2 / $lh))}]
     if {[$t.t cget -height] > $maxl} {
         $t.t configure -height $maxl
         $t.t see 1.0
     }
     set cw [font measure [$t.t cget -font] 0]
-    set maxc [expr {max(20, ($sw - 40) / $cw)}]
+    set maxc [expr {max(20, ($x1 - $x0 - 40) / $cw)}]
     if {[$t.t cget -width] > $maxc} {$t.t configure -width $maxc}
     update idletasks
     set tw [winfo reqwidth $t]
     set th [winfo reqheight $t]
-    if {$rx + $tw > $sw} {set rx [expr {max(0, $sw - $tw)}]}
-    if {$ry + $th > $sh} {
-        # acima da linha, se couber; senão onde houver mais espaço
-        if {$top - $th - 4 >= 0} {
+    if {$rx + $tw > $x1} {set rx [expr {max($x0, $x1 - $tw)}]}
+    if {$ry + $th > $y1} {
+        # acima da linha, se couber; senão do lado com mais espaço, com a
+        # altura reduzida ao que couber ali (o texto começa no topo)
+        if {$top - $th - 4 >= $y0} {
             set ry [expr {$top - $th - 4}]
         } else {
-            set ry [expr {max(0, $sh - $th)}]
+            set below [expr {$y1 - $bot - 4}]
+            set above [expr {$top - 4 - $y0}]
+            set room [expr {max($below, $above)}]
+            set pad [expr {$th - [$t.t cget -height] * $lh}]
+            set n [expr {max(3, ($room - $pad) / $lh)}]
+            if {$n < [$t.t cget -height]} {
+                $t.t configure -height $n
+                $t.t see 1.0
+                update idletasks
+                set th [winfo reqheight $t]
+            }
+            set ry [expr {$below >= $above ? $bot + 4 : max($y0, $top - $th - 4)}]
         }
     }
     wm geometry $t +$rx+$ry
@@ -6364,11 +6473,7 @@ proc qc::moveCaret {k {shift 0}} {
     } elseif {$k eq "WordLeft"} {
         set to [tk::TextPrevPos $ed insert [prevWordFn]]
     } elseif {$k eq "WordRight"} {
-        # como no Tk: com Shift, até o fim da palavra
-        set to [expr {
-            $shift && [info commands tk::TextSelectNextWord] ne ""
-            ? [tk::TextSelectNextWord $ed insert] : [tk::TextNextWord $ed insert]
-        }]
+        set to [nextWordPos $ed insert $shift]
     } else {
         set to [dict get {
             Left "insert -1c" Right "insert +1c" Home "insert linestart"
@@ -6398,6 +6503,27 @@ proc qc::moveCaret {k {shift 0}} {
         }
     }
     $ed mark set insert $to
+}
+
+# Destino do Ctrl+→ (com sel, Ctrl+Shift+→): como no Tk, mas se ele cair em
+# outra linha (Tk 9 vai ao início da próxima palavra) e ainda houver uma
+# palavra adiante nesta linha, para no fim dela; do fim da linha segue o Tk.
+proc qc::nextWordPos {w idx {sel 0}} {
+    set idx [$w index $idx]
+    # sem expr: ele devolveria um índice como "1.10" convertido em 1.1
+    if {$sel && [info commands ::tk::TextSelectNextWord] ne ""} {
+        set to [$w index [tk::TextSelectNextWord $w $idx]]
+    } else {
+        set to [$w index [tk::TextNextWord $w $idx]]
+    }
+    if {[$w compare "$to linestart" != "$idx linestart"]} {
+        # tcl_endOfWord: o tk::endOfWord do Tk 9 inclui pontuação, ex. "bar)"
+        set e [$w index [tk::TextNextPos $w $idx tcl_endOfWord]]
+        if {[$w compare "$e linestart" == "$idx linestart"] && [$w compare $e > $idx]} {
+            set to $e
+        }
+    }
+    return $to
 }
 
 # Início da palavra anterior: tk::startOfPreviousWord (Tk 9) ou a do Tcl.
@@ -8605,24 +8731,38 @@ proc qc::gitRevert {ed k} {
 # ---------------------------------------------------------------------------
 # Comparação de duas versões (diff)
 # ---------------------------------------------------------------------------
-# Janela .dfN com dois lados (L e R) lado a lado ou um sobre o outro
-# (cfg(difforient)). Cada lado é um widget text com o conteúdo inteiro
+# Janela .dfN com dois lados (L e R) e, no meio, o resultado (M), quando o
+# lado direito tem destino e cfg(diffmid) está ligado, ou na resolução de
+# conflitos. Com o meio, só ele é editável e as setas dos lados levam os
+# trechos para ele. Lado a lado ou um sobre o outro (cfg(difforient)). Cada lado é um widget text com o conteúdo inteiro
 # (terminado em \n; ver DF(<top>,X,nl)), números de linha e setas (» «)
 # que levam um trecho para o outro lado quando ele é editável. Lado a lado,
 # uma faixa entre os dois liga os trechos correspondentes. O diff é o do git
 # (diff --no-index entre temporários), refeito em segundo plano a cada
 # alteração; as alterações vão para a aba/arquivo de origem com Aplicar.
-#   DF(<top>,X,t)     widget text do lado X (L ou R)
+#   DF(<top>,X,t)     widget text do lado X (L, M ou R)
 #   DF(<top>,X,edit)  lado editável
 #   DF(<top>,X,tab)   aba de onde veio o texto ("" se nenhuma)
 #   DF(<top>,X,file)  arquivo gravado ao aplicar, quando não há aba
+#   DF(<top>,X,index) {raiz caminho}: ao aplicar, vai para o index (stage) do git
+#   DF(<top>,X,isha)  blob esperado no index ("" se não há); outro = avisa
 #   DF(<top>,X,base)  texto da aba/arquivo ao abrir (ou ao aplicar)
 #   DF(<top>,X,orig)  conteúdo do widget correspondente a base
 #   DF(<top>,X,nl)    base terminava com \n
-#   DF(<top>,hunks)   {inícioL nL inícioR nR}; n = 0: linhas só no outro lado
+#   DF(<top>,sides)   os lados: {L R} ou {L M R}
+#   DF(<top>,pairs)   os pares comparados: LR, ou LM e MR
+#   DF(<top>,hunks,P) trechos do par P: {inícioA nA inícioB nB}; n = 0:
+#                     linhas só no outro lado
+#   DF(<top>,main)    lado que dá a ordem das diferenças (M ou L)
+#   DF(<top>,nav)     diferenças para a navegação (ver dfNav)
+#   DF(<top>,merge)   {raiz caminho} na resolução de conflitos
 #   DF(<top>,drv)     lado que comanda a rolagem (o último sob o mouse)
-#   DF(<top>,cur)     trecho atual (F7 / Shift+F7)
+#   DF(<top>,cur)     diferença atual, índice em nav (F7 / Shift+F7)
 #   DF(<top>,stale)   texto alterado depois do último diff
+#   DF(<top>,follow)  {lado linha seguinte} depois do próximo diff: a atual
+#                     passa a ser a última antes da linha, ou a seguinte
+#   DF(<top>,f*)      busca (Ctrl+F): fon, fpat, fcase, fre, fside, finfo,
+#                     fafter e fhits (lista de {chave lado início fim})
 
 namespace eval qc {
     variable DF
@@ -8655,13 +8795,50 @@ proc qc::gitShow {root rev path} {
     return [list 1 $data]
 }
 
-# Lado de uma comparação: title, text e, opcionais, edit, tab, file, path
-# (nome usado para a largura do Tab).
-proc qc::dfSpec {title text args} {
-    return [dict merge [dict create title $title text $text edit 0 tab "" file "" path ""] $args]
+# Entrada do arquivo path no index: {modo blob}, {} se não há, ou {conflito}.
+proc qc::gitIndexEntry {root path} {
+    set out [exec -ignorestderr $::qc::gitExe -C $root --literal-pathspecs \
+        ls-files -s -- $path]
+    if {$out eq ""} {return {}}
+    if {![regexp {^(\d+) ([0-9a-f]+) 0\t[^\n]*$} $out -> mode sha]} {return conflito}
+    return [list $mode $sha]
 }
 
-proc qc::diffOpen {L R title} {
+# Grava text como o conteúdo de path no index (como um git add desse texto,
+# sem mexer no arquivo em disco). Devolve o blob gravado.
+proc qc::gitStage {root path text} {
+    set git [list $::qc::gitExe -C $root --literal-pathspecs]
+    set e [gitIndexEntry $root $path]
+    if {$e eq "conflito"} {error "O arquivo está em conflito no index; resolva o conflito antes."}
+    set mode [lindex $e 0]
+    if {$mode eq "120000"} {error "O arquivo é um link simbólico no git."}
+    if {$mode eq ""} {
+        set mode [expr {[file executable [file join $root $path]]
+            && $::tcl_platform(platform) ne "windows" ? "100755" : "100644"}]
+    }
+    # os textos são lidos com \n; mantém o fim de linha que está no index
+    if {[string match "i/crlf *" [exec -ignorestderr {*}$git ls-files --eol -- $path]]} {
+        set text [string map [list \n \r\n] $text]
+    }
+    set tmp [file join [tmpDir] stage]
+    set f [open $tmp w]
+    setEncoding $f
+    fconfigure $f -translation lf
+    puts -nonewline $f $text
+    close $f
+    set sha [exec -ignorestderr {*}$git hash-object -w --path=$path $tmp]
+    exec -ignorestderr {*}$git update-index --add --cacheinfo $mode,$sha,$path
+    return $sha
+}
+
+# Lado de uma comparação: title, text e, opcionais, edit, tab, file, path
+# (nome usado para a largura do Tab), index e isha (ver DF).
+proc qc::dfSpec {title text args} {
+    return [dict merge [dict create title $title text $text edit 0 tab "" file "" path "" \
+        index "" isha ""] $args]
+}
+
+proc qc::diffOpen {L R title {M ""} {conf {}}} {
     variable C
     variable cfg
     variable DF
@@ -8669,27 +8846,50 @@ proc qc::diffOpen {L R title} {
         set ::qc::status "A comparação usa o git, que não foi encontrado"
         return ""
     }
+    set specs [list $L $R $title]
+    set merge [expr {$M ne ""}] ;# resolução de conflito: sempre três quadros
+    if {!$merge && $cfg(diffmid) && [dict get $R edit]} {
+        # o resultado vai para o destino do lado direito
+        set M $R
+        dict set M title "Resultado"
+        dict set M base [dict get $R text]
+        lassign [dfChoices [dict get $L text] [dict get $R text]] text conf
+        dict set M text $text
+    }
+    set sides [expr {$M ne "" ? {L M R} : {L R}}]
     set top .df[incr ::qc::tabSeq]
     toplevel $top -background $C(ui)
     wm withdraw $top
     wm title $top "$title  —  qconsole"
     set sw [winfo screenwidth .]
     set sh [winfo screenheight .]
-    set gw [expr {min(1500, $sw * 9 / 10)}]
+    set gw [expr {min([llength $sides] == 3 ? 2100 : 1500, $sw * 9 / 10)}]
     set gh [expr {min(950, $sh * 8 / 10)}]
     wm geometry $top ${gw}x$gh+[expr {$sw / 20}]+[expr {$sh / 12}]
     wm minsize $top 500 300
-    array set DF [list $top,cur -1 $top,hunks {} $top,drv L $top,busy "" \
-        $top,after "" $top,draw 0 $top,stale 1 $top,again 0]
+    array set DF [list $top,cur -1 $top,nav {} $top,busy {} \
+        $top,after "" $top,draw 0 $top,stale 1 $top,again 0 \
+        $top,follow "" $top,fon 0 $top,fpat "" $top,fcase 0 $top,fre 0 \
+        $top,fside Todos $top,finfo "" $top,fafter "" $top,fhits {} \
+        $top,sides $sides $top,specs $specs $top,conf $conf $top,merge "" \
+        $top,pairs [expr {$M ne "" ? {LM MR} : "LR"}] \
+        $top,main [expr {$M ne "" ? "M" : "L"}]]
+    set DF($top,drv) $DF($top,main)
+    foreach P $DF($top,pairs) {set DF($top,hunks,$P) {}}
     # cores da faixa entre os lados: {preenchimento contorno} por tipo
-    foreach {k col} [list add $C(gitadd) del #c0504d mod $C(gitmod)] {
+    foreach {k col} [list add $C(gitadd) del #c0504d mod $C(gitmod) conf #d08a2e] {
         set DF($top,col,$k) [list [blend $col $C(ui) 0.3] [blend $col $C(ui) 0.8]]
+    }
+    if {$M ne ""} {
+        dict set L edit 0
+        dict set R edit 0
+        if {[dict exists $M merge]} {set DF($top,merge) [dict get $M merge]}
     }
 
     set b [ttk::frame $top.bar -padding {6 4}]
     ttk::button $b.prev -text "▲ Anterior" -takefocus 0 -command [list qc::dfGo $top -1]
     ttk::button $b.next -text "▼ Próxima" -takefocus 0 -command [list qc::dfGo $top 1]
-    ttk::label $b.n -width 22
+    ttk::label $b.n -width [expr {[llength $conf] ? 36 : 22}]
     pack $b.prev $b.next -side left -padx {0 4}
     pack $b.n -side left -padx 8
     ttk::button $b.apply -text "Aplicar" -takefocus 0 -command [list qc::dfApply $top] \
@@ -8697,51 +8897,104 @@ proc qc::diffOpen {L R title} {
     ttk::button $b.or -takefocus 0
     ttk::checkbutton $b.ws -text "Ignorar espaços" -takefocus 0 \
         -variable ::qc::cfg(diffws) -command [list qc::dfSched $top 0]
-    pack $b.apply $b.or $b.ws -side right -padx {4 0}
-    if {[dict get $R edit]} {
-        ttk::button $b.toR -text "Tudo da esquerda »" -takefocus 0 \
-            -command [list qc::dfAcceptAll $top L]
-        pack $b.toR -side right -padx {4 0}
+    ttk::button $b.find -text "Localizar" -takefocus 0 -command [list qc::dfFindShow $top]
+    pack $b.apply $b.or -side right -padx {4 0}
+    if {!$merge && [dict get [lindex $specs 1] edit]} {
+        ttk::button $b.mid -takefocus 0 -command [list qc::dfToggleMid $top] \
+            -text [expr {$M ne "" ? "Dois quadros" : "Três quadros"}]
+        pack $b.mid -side right -padx {4 0}
     }
-    if {[dict get $L edit]} {
+    pack $b.ws $b.find -side right -padx {4 0}
+    if {$M ne "" || [dict get $L edit]} {
         ttk::button $b.toL -text "« Tudo da direita" -takefocus 0 \
             -command [list qc::dfAcceptAll $top R]
         pack $b.toL -side right -padx {4 0}
     }
-    if {![dict get $L edit] && ![dict get $R edit]} {pack forget $b.apply}
+    if {$M ne "" || [dict get $R edit]} {
+        ttk::button $b.toR -text "Tudo da esquerda »" -takefocus 0 \
+            -command [list qc::dfAcceptAll $top L]
+        pack $b.toR -side right -padx {4 0}
+    }
+    if {$M eq "" && ![dict get $L edit] && ![dict get $R edit]} {pack forget $b.apply}
     pack $b -side top -fill x
+    dfFindBar $top
 
-    dfSide $top L $L
-    dfSide $top R $R
-    canvas $top.c -width 44 -background $C(ui) -highlightthickness 0 -bd 0
-    bind $top.c <MouseWheel> [list qc::dfWheel $top %D]
-    catch {bind $top.c <Button-4> [list qc::dfWheel $top 120]}
-    catch {bind $top.c <Button-5> [list qc::dfWheel $top -120]}
+    foreach X $sides {dfSide $top $X [set $X]}
+    foreach P $DF($top,pairs) {
+        set cv [dfCanvas $top $P]
+        canvas $cv -width 44 -background $C(ui) -highlightthickness 0 -bd 0
+        bind $cv <MouseWheel> [list qc::dfWheel $top %D]
+        catch {bind $cv <Button-4> [list qc::dfWheel $top 120]}
+        catch {bind $cv <Button-5> [list qc::dfWheel $top -120]}
+    }
+    # trecho de cada conflito no resultado: marcas que acompanham as edições
+    set i -1
+    foreach c $conf {
+        incr i
+        set t $DF($top,M,t)
+        set m [dict get $c m]
+        $t mark set cs$i $m.0
+        $t mark gravity cs$i left
+        $t mark set ce$i [expr {$m + 1}].0
+        $t mark gravity ce$i right
+    }
     dfLayout $top $cfg(difforient)
 
     bind $top <F7> [list qc::dfGo $top 1]
     bind $top <Shift-F7> [list qc::dfGo $top -1]
+    bind $top <F3> [list qc::dfFindNext $top 1]
+    bind $top <Shift-F3> [list qc::dfFindNext $top 0]
     bind $top <Control-s> [list qc::dfApply $top]
-    bind $top <Escape> [list qc::dfClose $top]
+    bind $top <Escape> [list apply {{top} {
+        if {$::qc::DF($top,fon)} {qc::dfFindHide $top} else {qc::dfClose $top}
+    }} $top]
     bind $top <Destroy> [list apply {{top w} {
         if {$w ne $top} {return}
         after cancel $::qc::DF($top,after)
-        if {$::qc::DF($top,busy) ne ""} {catch {close $::qc::DF($top,busy)}}
+        after cancel $::qc::DF($top,fafter)
+        foreach ch $::qc::DF($top,busy) {catch {close $ch}}
         array unset ::qc::DF $top,*
     }} $top %W]
     wm protocol $top WM_DELETE_WINDOW [list qc::dfClose $top]
     wm deiconify $top
     raise $top
     dfSched $top 0
-    focus [expr {[dict get $R edit] ? "$top.r.t" : "$top.l.t"}]
+    focus $DF($top,[expr {$M ne "" ? "M" : [dict get $R edit] ? "R" : "L"}],t)
     return $top
 }
+
+# Troca entre dois e três quadros, com os textos atuais da aba/arquivo.
+proc qc::dfToggleMid {top} {
+    variable DF
+    if {![dfAskApply $top]} {return}
+    lassign $DF($top,specs) L R title
+    set three [expr {"M" in $DF($top,sides)}]
+    foreach X {L R} from [list L [expr {$three ? "M" : "R"}]] {
+        set text $DF($top,$from,base)
+        set tab [dict get [set $X] tab]
+        if {$tab ne ""} {set tab [edResolve $tab]}
+        if {$tab ne "" && [winfo exists $tab]} {set text [$tab get 1.0 end-1c]}
+        dict set $X text $text
+        dict set $X isha $DF($top,$from,isha)
+    }
+    set ::qc::cfg(diffmid) [expr {!$three}]
+    destroy $top
+    diffOpen $L $R $title
+}
+
+proc qc::dfCanvas {top P} {return $top.c[string tolower $P]}
 
 proc qc::dfSide {top X spec} {
     variable C
     variable DF
     set f [ttk::frame $top.[string tolower $X]]
-    set ro [expr {[dict get $spec edit] ? "" : "  (somente leitura)"}]
+    set ro ""
+    if {[dict get $spec index] ne "" && [dict get $spec edit]} {
+        # o HEAD não muda: o que for levado para ele vai para o index
+        set ro "  (ao aplicar, vai para o index)"
+    } elseif {![dict get $spec edit] && "M" ni $DF($top,sides)} {
+        set ro "  (somente leitura)"
+    }
     ttk::label $f.h -style Head.TLabel -anchor w -text "[dict get $spec title]$ro"
     canvas $f.g -background $C(gutbg) -highlightthickness 0 -bd 0 -width 50
     set id [langForFileAny [dict get $spec path]]
@@ -8763,9 +9016,11 @@ proc qc::dfSide {top X spec} {
     grid rowconfigure $f 1 -weight 1
 
     set data [dict get $spec text]
-    set DF($top,$X,base) $data
-    set DF($top,$X,nl) [expr {$data eq "" || [string index $data end] eq "\n"}]
-    if {!$DF($top,$X,nl)} {append data \n}
+    # base: o texto da origem, quando não é o que se mostra (conflitos)
+    set base [expr {[dict exists $spec base] ? [dict get $spec base] : $data}]
+    set DF($top,$X,base) $base
+    set DF($top,$X,nl) [expr {$base eq "" || [string index $base end] eq "\n"}]
+    if {$data ne "" && [string index $data end] ne "\n"} {append data \n}
     $t insert 1.0 $data
     $t edit reset
     $t edit modified 0
@@ -8775,14 +9030,22 @@ proc qc::dfSide {top X spec} {
     set DF($top,$X,edit) [dict get $spec edit]
     set DF($top,$X,tab) [dict get $spec tab]
     set DF($top,$X,file) [dict get $spec file]
+    set DF($top,$X,index) [dict get $spec index]
+    set DF($top,$X,isha) [dict get $spec isha]
     if {!$DF($top,$X,edit)} {$t configure -state disabled -insertwidth 0}
 
     $t tag configure dadd -background [blend $C(gitadd) $C(edbg) 0.25]
     $t tag configure ddel -background [blend #c0504d $C(edbg) 0.25]
     $t tag configure dmod -background [blend $C(gitmod) $C(edbg) 0.22]
     $t tag configure wch -background [blend $C(gitmod) $C(edbg) 0.55]
+    $t tag configure dconf -background [blend #d08a2e $C(edbg) 0.3]
+    $t tag configure found -background $C(found)
+    $t tag configure fcur -background #8a6d1f -foreground #ffffff
     $t tag raise sel
 
+    bind $t <Control-f> "[list qc::dfFindShow $top]; break"
+    bind $t <Alt-Right> "[list qc::dfSend $top L]; break"
+    bind $t <Alt-Left> "[list qc::dfSend $top R]; break"
     bind $t <<Modified>> [list qc::dfModified $top $X]
     bind $t <Configure> [list qc::dfDrawSched $top]
     foreach w [list $t $f.g $f.sy $f.sx] {
@@ -8802,6 +9065,7 @@ proc qc::dfWheel {top d {X ""}} {
 
 # Lado a lado (horizontal) ou um sobre o outro (vertical).
 proc qc::dfLayout {top orient} {
+    variable DF
     if {$orient ni {horizontal vertical}} {set orient horizontal}
     set ::qc::cfg(difforient) $orient
     if {[winfo exists $top.pw]} {
@@ -8810,25 +9074,40 @@ proc qc::dfLayout {top orient} {
     }
     ttk::panedwindow $top.pw -orient $orient
     lower $top.pw
-    $top.pw add $top.l -weight 1
-    if {$orient eq "horizontal"} {$top.pw add $top.c -weight 0}
-    $top.pw add $top.r -weight 1
+    set hor [expr {$orient eq "horizontal"}]
+    set n [llength $DF($top,sides)]
+    foreach X $DF($top,sides) P [concat [list ""] $DF($top,pairs)] {
+        if {$P ne "" && $hor} {$top.pw add [dfCanvas $top $P] -weight 0}
+        $top.pw add $top.[string tolower $X] -weight 1
+    }
     pack $top.pw -side top -fill both -expand 1
-    set other [expr {$orient eq "horizontal" ? "vertical" : "horizontal"}]
-    $top.bar.or configure -text [expr {$orient eq "horizontal" ? "⇅ Um sobre o outro" : "⇆ Lado a lado"}] \
-        -command [list qc::dfLayout $top $other]
+    $top.bar.or configure -text [expr {$hor ? "⇅ Um sobre o outro" : "⇆ Lado a lado"}] \
+        -command [list qc::dfLayout $top [expr {$hor ? "vertical" : "horizontal"}]]
     update idletasks
-    if {$orient eq "horizontal"} {
-        set w [expr {([winfo width $top.pw] - 44) / 2}]
+    if {$hor} {
+        set w [expr {([winfo width $top.pw] - 44 * ($n - 1)) / $n}]
         if {$w > 50} {
-            catch {$top.pw sashpos 0 $w}
-            catch {$top.pw sashpos 1 [expr {$w + 44}]}
+            for {set i 0} {$i < $n - 1} {incr i} {
+                set x [expr {$w * ($i + 1) + 44 * $i}]
+                catch {$top.pw sashpos [expr {2 * $i}] $x}
+                catch {$top.pw sashpos [expr {2 * $i + 1}] [expr {$x + 44}]}
+            }
         }
     } else {
-        set h [expr {[winfo height $top.pw] / 2}]
-        if {$h > 50} {catch {$top.pw sashpos 0 $h}}
+        set h [expr {[winfo height $top.pw] / $n}]
+        if {$h > 50} {
+            for {set i 1} {$i < $n} {incr i} {
+                catch {$top.pw sashpos [expr {$i - 1}] [expr {$h * $i}]}
+            }
+        }
     }
     dfDrawSched $top
+}
+
+proc qc::dfCmd {} {
+    set cmd [list $::qc::gitExe diff --no-index --no-color --no-ext-diff -U0 \
+        --diff-algorithm=histogram]
+    return $cmd
 }
 
 proc qc::dfModified {top X} {
@@ -8848,49 +9127,54 @@ proc qc::dfSched {top {ms 300}} {
     set DF($top,after) [after $ms [list qc::dfDiff $top]]
 }
 
+# Compara os pares de lados vizinhos, um git para cada par, ao mesmo tempo.
 proc qc::dfDiff {top} {
     variable DF
     if {![info exists DF($top,after)]} {return}
     set DF($top,after) ""
-    if {$DF($top,busy) ne ""} {set DF($top,again) 1; return}
+    if {[llength $DF($top,busy)]} {set DF($top,again) 1; return}
     set n [string trimleft $top .]
-    set files {}
-    foreach X {L R} {
-        set p [file join [tmpDir] $n.$X]
-        writeFile $p [$DF($top,$X,t) get 1.0 end-1c]
-        lappend files $p
+    foreach X $DF($top,sides) {
+        set file($X) [file join [tmpDir] $n.$X]
+        writeFile $file($X) [$DF($top,$X,t) get 1.0 end-1c]
     }
-    set cmd [list $::qc::gitExe diff --no-index --no-color --no-ext-diff -U0 \
-        --diff-algorithm=histogram]
+    set cmd [dfCmd]
     if {$::qc::cfg(diffws)} {lappend cmd -w}
-    if {[catch {open |[list {*}$cmd {*}$files 2>@1] r} ch]} {
-        set ::qc::status "Erro ao comparar: $ch"
-        return
-    }
-    fconfigure $ch -blocking 0
-    setEncoding $ch
-    set DF($top,busy) $ch
-    set DF($top,out) ""
     set DF($top,again) 0
-    chan event $ch readable [list qc::dfRead $top $ch]
+    foreach P $DF($top,pairs) {
+        set DF($top,out,$P) ""
+        lassign [split $P ""] A B
+        if {[catch {open |[list {*}$cmd $file($A) $file($B) 2>@1] r} ch]} {
+            set ::qc::status "Erro ao comparar: $ch"
+            foreach c $DF($top,busy) {catch {close $c}}
+            set DF($top,busy) {}
+            return
+        }
+        fconfigure $ch -blocking 0
+        setEncoding $ch
+        lappend DF($top,busy) $ch
+        chan event $ch readable [list qc::dfRead $top $ch $P]
+    }
 }
 
-proc qc::dfRead {top ch} {
+proc qc::dfRead {top ch P} {
     variable DF
     if {![info exists DF($top,busy)]} {catch {close $ch}; return}
-    append DF($top,out) [read $ch]
+    append DF($top,out,$P) [read $ch]
     if {![eof $ch]} {return}
     catch {close $ch} ;# o git sai com 1 quando há diferenças
-    set DF($top,busy) ""
+    set DF($top,busy) [lsearch -all -inline -exact -not $DF($top,busy) $ch]
+    if {[llength $DF($top,busy)]} {return}
     if {$DF($top,again)} {
         dfSched $top 0
         return
     }
-    dfParse $top $DF($top,out)
+    foreach P $DF($top,pairs) {set DF($top,hunks,$P) [dfHunks $DF($top,out,$P)]}
+    dfParse $top
 }
 
-proc qc::dfParse {top out} {
-    variable DF
+# Trechos de uma saída do git diff -U0: {inícioA nA inícioB nB}.
+proc qc::dfHunks {out} {
     set hunks {}
     foreach ln [split $out \n] {
         if {[regexp {^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@} $ln -> a b c d]} {
@@ -8902,55 +9186,411 @@ proc qc::dfParse {top out} {
             lappend hunks [list $a $b $c $d]
         }
     }
-    set DF($top,hunks) $hunks
+    return $hunks
+}
+
+# Trechos entre dois textos, na hora.
+proc qc::dfHunksOf {a b} {
+    set files {}
+    foreach n {a b} {
+        lappend files [file join [tmpDir] merge.$n]
+        writeFile [lindex $files end] [set $n]
+    }
+    set ch [open |[list {*}[dfCmd] {*}$files 2>@1] r]
+    setEncoding $ch
+    set out [read $ch]
+    catch {close $ch}
+    return [dfHunks $out]
+}
+
+# {início n} do trecho h do par P no lado X.
+proc qc::dfRange {P h X} {
+    if {[string index $P 0] eq $X} {return [lrange $h 0 1]}
+    return [lrange $h 2 3]
+}
+
+# Tipo do trecho: add (linhas só no lado mais novo ou só no resultado), del
+# (só na origem) ou mod.
+proc qc::dfKind {P h} {
+    lassign $h a b c d
+    if {$b && $d} {return mod}
+    return [expr {($b == 0) == ($P ne "MR") ? "add" : "del"}]
+}
+
+# Diferenças para a navegação: {início fim {{par k} ...}} em linhas do lado
+# principal (o resultado, ou o esquerdo com dois quadros); com três, os
+# trechos dos dois pares que se tocam no resultado contam como uma só.
+proc qc::dfNav {top} {
+    variable DF
+    set X $DF($top,main)
+    set all {}
+    foreach P $DF($top,pairs) {
+        set k 0
+        foreach h $DF($top,hunks,$P) {
+            lassign [dfRange $P $h $X] s n
+            lappend all [list $s [expr {$s + $n}] $P $k]
+            incr k
+        }
+    }
+    set nav {}
+    set items {}
+    foreach it [lsort -integer -index 0 [lsort -integer -index 1 $all]] {
+        lassign $it s e P k
+        if {[llength $items] && $s <= $ge} {
+            set ge [expr {max($ge, $e)}]
+        } else {
+            if {[llength $items]} {lappend nav [list $gs $ge $items]}
+            set gs $s
+            set ge $e
+            set items {}
+        }
+        lappend items [list $P $k]
+    }
+    if {[llength $items]} {lappend nav [list $gs $ge $items]}
+    return $nav
+}
+
+# Linha em que a diferença g começa no lado X.
+proc qc::dfNavAt {top g X} {
+    variable DF
+    lassign $g s e items
+    foreach it $items {
+        lassign $it P k
+        if {[string first $X $P] >= 0} {
+            return [lindex [dfRange $P [lindex $DF($top,hunks,$P) $k] $X] 0]
+        }
+    }
+    return [expr {int([dfMap $top $DF($top,main) $X $s])}]
+}
+
+# Diffs prontos: refaz as diferenças, as cores e a posição.
+proc qc::dfParse {top} {
+    variable DF
+    set nav [dfNav $top]
+    set DF($top,nav) $nav
     set DF($top,stale) [expr {$DF($top,after) ne ""}]
-    set n [llength $hunks]
-    if {$DF($top,cur) >= $n} {set DF($top,cur) [expr {$n - 1}]}
-    dfRender $top
+    set n [llength $nav]
+    set cur [expr {min($DF($top,cur), $n - 1)}]
+    set show 0
     if {[info exists DF($top,goto)]} {
+        # pedido de fora: a diferença na linha line do lado X
         lassign $DF($top,goto) X line
         unset DF($top,goto)
+        set line [expr {int([dfMap $top $X $DF($top,main) $line])}]
         set k 0
-        foreach h $hunks {
-            lassign $h a b c d
-            set e [expr {$X eq "L" ? $a + $b : $c + $d}]
-            if {$e >= $line} {break}
+        foreach g $nav {
+            if {[lindex $g 1] >= $line} {break}
             incr k
         }
         if {$k < $n} {
-            set DF($top,cur) $k
-            dfShow $top $k
+            set cur $k
+            set show 1
         }
-    } elseif {$DF($top,cur) < 0 && $n} {
+    } elseif {[llength $DF($top,follow)]} {
+        # depois de levar um trecho: fica nele ou (next) passa ao seguinte
+        lassign $DF($top,follow) X line next
+        set cur -1
+        foreach g $nav {
+            if {[dfNavAt $top $g $X] > $line} {break}
+            incr cur
+        }
+        if {$next} {
+            set cur [expr {min($cur + 1, $n - 1)}]
+            set show [expr {$n > 0}]
+        }
+    } elseif {$cur < 0 && $n && $DF($top,cur) != -2} {
         # primeira vez: vai para a primeira diferença
-        set DF($top,cur) 0
-        dfShow $top 0
+        set cur 0
+        set show 1
     }
+    set DF($top,follow) ""
+    # -2: antes da primeira, mas sem voltar a ela sozinho
+    set DF($top,cur) [expr {$cur < 0 && $n ? -2 : $cur}]
+    dfRender $top
+    if {$show} {dfShow $top $cur}
 }
 
 proc qc::dfRender {top} {
     variable DF
-    set L $DF($top,L,t)
-    set R $DF($top,R,t)
-    foreach t [list $L $R] {
-        foreach g {dadd ddel dmod wch} {$t tag remove $g 1.0 end}
+    foreach X $DF($top,sides) {
+        foreach g {dadd ddel dmod dconf wch} {$DF($top,$X,t) tag remove $g 1.0 end}
     }
-    foreach h $DF($top,hunks) {
-        lassign $h a b c d
-        if {$b == 0} {
-            $R tag add dadd $c.0 [expr {$c + $d}].0
-        } elseif {$d == 0} {
-            $L tag add ddel $a.0 [expr {$a + $b}].0
-        } else {
-            $L tag add dmod $a.0 [expr {$a + $b}].0
-            $R tag add dmod $c.0 [expr {$c + $d}].0
-            for {set i 0} {$i < min($b, $d, 300)} {incr i} {
-                dfWords $L [expr {$a + $i}] $R [expr {$c + $i}]
+    set confs [dfConfs $top]
+    foreach P $DF($top,pairs) {
+        lassign [split $P ""] A B
+        set ta $DF($top,$A,t)
+        set tb $DF($top,$B,t)
+        foreach h $DF($top,hunks,$P) {
+            lassign $h a b c d
+            set tag d[dfKind $P $h]
+            if {$b} {$ta tag add $tag $a.0 [expr {$a + $b}].0}
+            if {$d} {$tb tag add $tag $c.0 [expr {$c + $d}].0}
+            if {$b && $d && [dfInConf $confs $P $h] < 0} {
+                for {set i 0} {$i < min($b, $d, 300)} {incr i} {
+                    dfWords $ta [expr {$a + $i}] $tb [expr {$c + $i}]
+                }
             }
         }
     }
+    foreach c $confs {
+        if {![dict get $c open]} {continue}
+        foreach X {L M R} {
+            lassign [dict get $c $X] s n
+            if {$n} {$DF($top,$X,t) tag add dconf $s.0 [expr {$s + $n}].0}
+        }
+    }
+    if {$DF($top,fon)} {dfFindMark $top}
     dfStatus $top
     dfDrawSched $top
+}
+
+# --- conflitos --------------------------------------------------------------
+# DF(<top>,conf): por conflito, um dict com ours e theirs (texto dos lados),
+# block (o que vale enquanto pendente: o trecho com os marcadores do git ou,
+# numa comparação sem conflitos, o texto atual), ph (a linha que ocupa o lugar
+# dele no resultado enquanto está pendente), m (linha dela ao abrir), L e R
+# ({início n} nos lados, que não mudam). O trecho no resultado fica entre as
+# marcas cs<i> e ce<i>. O estado sai do próprio texto (vale com desfazer).
+
+# Situação dos conflitos: dicts com L, M e R ({início n}), open (pendente) e
+# actL/actR: o que a seta daquele lado faz (set = põe no lugar, add =
+# acrescenta depois do outro, "" = já está lá).
+proc qc::dfConfs {top} {
+    variable DF
+    set out {}
+    set i 0
+    foreach c $DF($top,conf) {
+        set t $DF($top,M,t)
+        set s [lindex [split [$t index cs$i] .] 0]
+        set e [lindex [split [$t index ce$i] .] 0]
+        set txt [$t get cs$i ce$i]
+        set o [dict get $c ours]
+        set h [dict get $c theirs]
+        lassign {set set} al ar
+        # pendente enquanto a linha dele estiver lá, mesmo com texto em volta
+        set p [string first [dict get $c ph] $txt]
+        if {$p >= 0} {
+            incr s [regexp -all \n [string range $txt 0 $p-1]]
+            set e [expr {$s + 1}]
+        } elseif {$txt eq $o} {
+            lassign {"" add} al ar
+        } elseif {$txt eq $h} {
+            lassign {add ""} al ar
+        } elseif {$txt in [list $o$h $h$o]} {
+            lassign {"" ""} al ar
+        }
+        lappend out [dict create L [dict get $c L] R [dict get $c R] \
+            M [list $s [expr {$e - $s}]] open [expr {$p >= 0}] \
+            actL $al actR $ar]
+        incr i
+    }
+    return $out
+}
+
+# Índice do conflito que o trecho h do par P toca no resultado, ou -1.
+proc qc::dfInConf {confs P h} {
+    if {![llength $confs]} {return -1}
+    lassign [dfRange $P $h M] s n
+    set i 0
+    foreach c $confs {
+        lassign [dict get $c M] cs cn
+        if {$cs > $s + $n} {break}
+        if {$s <= $cs + $cn} {return $i}
+        incr i
+    }
+    return -1
+}
+
+# Edição {início n texto} que leva o lado X do conflito i para o resultado.
+proc qc::dfConfEdit {top i X act} {
+    variable DF
+    set c [lindex $DF($top,conf) $i]
+    lassign [dict get [lindex [dfConfs $top] $i] M] s n
+    set txt [dict get $c [expr {$X eq "L" ? "ours" : "theirs"}]]
+    if {$act eq "add"} {return [list [expr {$s + $n}] 0 $txt]}
+    return [list $s $n $txt]
+}
+
+proc qc::dfConfAccept {top i X} {
+    variable DF
+    set act [dict get [lindex [dfConfs $top] $i] act$X]
+    if {$act eq ""} {return}
+    set ed [dfConfEdit $top $i $X $act]
+    set DF($top,follow) [list M [dfAfter $ed] 0]
+    dfEdit $top M [list $ed]
+}
+
+# Texto do resultado; os conflitos pendentes voltam a ser o block deles.
+proc qc::dfResult {top} {
+    variable DF
+    set t $DF($top,M,t)
+    set out ""
+    set p 1
+    foreach c $DF($top,conf) st [dfConfs $top] {
+        if {![dict get $st open]} {continue}
+        set s [lindex [dict get $st M] 0]
+        append out [$t get $p.0 $s.0] [dict get $c block]
+        set p [expr {$s + 1}]
+    }
+    append out [$t get $p.0 end-1c]
+    return $out
+}
+
+# Resultado inicial de uma comparação sem conflitos: o que é comum aos dois
+# textos, com cada diferença pendente (como um conflito). As que ficarem sem
+# escolha valem o texto da direita, o atual. Devolve {resultado conflitos}.
+proc qc::dfChoices {L R} {
+    foreach X {L R} {
+        if {[set $X] ne "" && [string index [set $X] end] ne "\n"} {append $X \n}
+    }
+    set hunks [dfHunksOf $L $R]
+    # diferenças demais: escolher uma a uma não ajuda; começa como a direita
+    if {[llength $hunks] > 500} {return [list $R {}]}
+    set ll [split $L \n]
+    set rl [split $R \n]
+    set m {}
+    set conf {}
+    set p 1 ;# próxima linha da direita a copiar
+    foreach h $hunks {
+        lassign $h a b c d
+        lappend m {*}[lrange $rl $p-1 $c-2]
+        set ph "⚠ diferença [expr {[llength $conf] + 1}]: use » ou «, ou escreva aqui o resultado"
+        set ours [join [concat [lrange $ll $a-1 [expr {$a + $b - 2}]] [list ""]] \n]
+        set theirs [join [concat [lrange $rl $c-1 [expr {$c + $d - 2}]] [list ""]] \n]
+        lappend conf [dict create block $theirs ph $ph\n m [expr {[llength $m] + 1}] \
+            ours $ours theirs $theirs L [list $a $b] R [list $c $d]]
+        lappend m $ph
+        set p [expr {$c + $d}]
+    }
+    lappend m {*}[lrange $rl $p-1 end]
+    return [list [join $m \n] $conf]
+}
+
+# Separa um texto com marcadores de conflito do git: {resultado conflitos
+# rótuloL rótuloR textoL textoR}; L e R são as versões dos lados, para achar
+# o trecho de cada conflito nelas (textoL e textoR: as tiradas do próprio
+# texto, para quando o git não as tem mais). Sem marcadores (ou incompletos): {}.
+proc qc::dfMarkers {text {L ""} {R ""}} {
+    if {[string index $text end] eq "\n"} {set text [string range $text 0 end-1]}
+    foreach v {m o h conf} {set $v {}} ;# linhas do resultado e de cada lado
+    set st ""
+    set labels {}
+    foreach ln [split $text \n] {
+        if {$st ne ""} {append block $ln \n}
+        if {$st eq "" && [regexp {^<{7}(?: (.*))?$} $ln -> lab]} {
+            set st ours
+            set block $ln\n
+            set ours {}
+            set theirs {}
+            if {![llength $labels]} {lappend labels $lab}
+        } elseif {$st eq "ours" && [regexp {^\|{7}(?: |$)} $ln]} {
+            set st base
+        } elseif {$st in {ours base} && $ln eq "======="} {
+            set st theirs
+        } elseif {$st eq "theirs" && [regexp {^>{7}(?: (.*))?$} $ln -> lab]} {
+            if {[llength $labels] == 1} {lappend labels $lab}
+            set st ""
+            set ph "⚠ conflito [expr {[llength $conf] + 1}]: use » ou «, ou escreva aqui o resultado"
+            lappend conf [dict create block $block ph $ph\n m [expr {[llength $m] + 1}] \
+                ours [join [concat $ours [list ""]] \n] theirs [join [concat $theirs [list ""]] \n] \
+                L [list [expr {[llength $o] + 1}] [llength $ours]] \
+                R [list [expr {[llength $h] + 1}] [llength $theirs]]]
+            lappend m $ph
+            lappend o {*}$ours
+            lappend h {*}$theirs
+        } elseif {$st eq ""} {
+            foreach v {m o h} {lappend $v $ln}
+        } elseif {$st in {ours theirs}} {
+            lappend $st $ln
+        }
+    }
+    if {$st ne "" || ![llength $conf]} {return {}}
+    foreach X {L R} v {o h} {
+        set hunks [dfHunksOf [join [set $v] \n]\n [set $X]]
+        set conf [lmap c $conf {
+            lassign [dict get $c $X] s n
+            dict set c $X [list [expr {int([dfMapHunks $hunks 1 $s])}] $n]
+        }]
+    }
+    return [list [join $m \n]\n $conf {*}$labels [join $o \n]\n [join $h \n]\n]
+}
+
+# Comparar um arquivo com conflitos levaria os marcadores do git junto com o
+# código: se text (da aba w) os tem e o outro lado não, abre a resolução dos
+# conflitos no lugar da comparação e devolve 1.
+proc qc::mergeFirst {w text other} {
+    if {![llength [dfMarkers $text]] || [llength [dfMarkers $other]]} {return 0}
+    mergeResolve $w
+    set ::qc::status "O arquivo tem conflitos: resolva-os antes de comparar"
+    return 1
+}
+
+# Resolve os conflitos do arquivo da aba w (padrão: a ativa); se ele não
+# está em conflito, oferece os que estão.
+proc qc::mergeResolve {{w ""}} {
+    variable TB
+    if {$w eq ""} {set w $::qc::ed}
+    set f $TB($w,file)
+    set repo [gitRepo [expr {$f ne "" ? [file dirname $f] : $::qc::cfg(folder)}]]
+    if {![llength $repo]} {
+        set ::qc::status "Não é um repositório git"
+        return
+    }
+    lassign $repo root prefix
+    set rel $prefix[file tail $f]
+    set text [$w get 1.0 end-1c]
+    set inIndex [expr {$f ne "" && [gitIndexEntry $root $rel] eq "conflito"}]
+    set mk [expr {$f ne "" && !$inIndex ? [dfMarkers $text] : ""}]
+    if {!$inIndex && ![llength $mk]} {
+        set files [split [string trimright [exec -ignorestderr $::qc::gitExe -C $root \
+            diff --name-only -z --diff-filter=U] \0] \0]
+        if {![llength $files]} {
+            set ::qc::status "Nenhum arquivo em conflito"
+            return
+        }
+        if {[llength $files] == 1} {return [mergeOpen $root [lindex $files 0]]}
+        destroy .mconf
+        menu .mconf -tearoff 0
+        foreach p $files {.mconf add command -label $p -command [list qc::mergeOpen $root $p]}
+        tk_popup .mconf [expr {[winfo rootx .] + 200}] [expr {[winfo rooty .] + 120}]
+        return
+    }
+    foreach X {L R} n {2 3} {
+        if {!$inIndex} {
+            # o git não tem mais os lados: saem dos marcadores
+            set $X [lindex $mk [expr {$n + 2}]]
+            continue
+        }
+        lassign [gitShow $root :$n $rel] ok $X
+        if {!$ok} {
+            set $X ""
+            set none($X) 1
+        }
+        if {[set $X] ne "" && [string index [set $X] end] ne "\n"} {append $X \n}
+    }
+    set tail [file tail $f]
+    # sem marcadores: já foi editado à mão; o resultado começa como está
+    lassign [dfMarkers $text $L $R] m conf labL labR
+    if {$conf eq ""} {set m $text}
+    set specs {}
+    foreach X {L R} lab [list $labL $labR] who {"nosso" "deles"} {
+        set title "[expr {$lab eq "" ? $tail : $lab}]  ($who)"
+        if {[info exists none($X)]} {append title " — não existe neste lado"}
+        lappend specs [dfSpec $title [set $X] path $f]
+    }
+    set M [dfSpec "Resultado — $tail" $m edit 1 tab $w path $f base $text merge [list $root $rel]]
+    return [diffOpen {*}$specs "Conflitos: $tail" $M $conf]
+}
+
+proc qc::mergeOpen {root rel} {
+    set p [file normalize [file join $root $rel]]
+    if {![file isfile $p]} {
+        set ::qc::status "O arquivo não existe mais no disco: $rel"
+        return
+    }
+    openFile $p
+    set w [tabForFile $p]
+    if {$w ne ""} {return [mergeResolve $w]}
 }
 
 # Dentro de duas linhas alteradas, destaca o trecho que difere (do primeiro
@@ -8977,15 +9617,21 @@ proc qc::dfWords {L l R r} {
 
 proc qc::dfDirty {top} {
     variable DF
-    foreach X {L R} {
+    foreach X $DF($top,sides) {
         if {$DF($top,$X,edit) && [$DF($top,$X,t) get 1.0 end-1c] ne $DF($top,$X,orig)} {return 1}
     }
     return 0
 }
 
+proc qc::dfPending {top} {
+    set n 0
+    foreach c [dfConfs $top] {incr n [dict get $c open]}
+    return $n
+}
+
 proc qc::dfStatus {top} {
     variable DF
-    set n [llength $DF($top,hunks)]
+    set n [llength $DF($top,nav)]
     set k $DF($top,cur)
     if {$n == 0} {
         set msg "Sem diferenças"
@@ -8993,6 +9639,14 @@ proc qc::dfStatus {top} {
         set msg "Diferença [expr {$k + 1}] de $n"
     } else {
         set msg "$n diferença[expr {$n > 1 ? "s" : ""}]"
+    }
+    if {[llength $DF($top,conf)]} {
+        set p [dfPending $top]
+        if {[llength $DF($top,merge)]} {
+            append msg "  ·  [expr {$p ? "$p conflito(s) pendente(s)" : "conflitos resolvidos"}]"
+        } else {
+            append msg "  ·  [expr {$p ? "$p sem escolha" : "tudo escolhido"}]"
+        }
     }
     $top.bar.n configure -text $msg
     $top.bar.apply configure -state [expr {[dfDirty $top] ? "normal" : "disabled"}]
@@ -9012,38 +9666,39 @@ proc qc::dfXs {top X args} {
     variable DF
     if {![info exists DF($top,$X,t)]} {return}
     $top.[string tolower $X].sx set {*}$args
-    if {$DF($top,drv) eq $X} {
-        set O [expr {$X eq "L" ? "R" : "L"}]
-        $DF($top,$O,t) xview moveto [lindex $args 0]
+    if {$DF($top,drv) ne $X} {return}
+    foreach O $DF($top,sides) {
+        if {$O ne $X && [info exists DF($top,$O,t)]} {
+            $DF($top,$O,t) xview moveto [lindex $args 0]
+        }
     }
 }
 
-# Linha (fracionária) do lado X -> linha correspondente do outro lado.
-proc qc::dfMap {top X x} {
+# Linha (fracionária) do lado X -> linha correspondente do lado Y.
+proc qc::dfMap {top X Y x} {
+    variable DF
+    if {$X eq $Y} {return $x}
+    if {[info exists DF($top,hunks,$X$Y)]} {return [dfMapHunks $DF($top,hunks,$X$Y) 1 $x]}
+    if {[info exists DF($top,hunks,$Y$X)]} {return [dfMapHunks $DF($top,hunks,$Y$X) 0 $x]}
+    # esquerda <-> direita, com três quadros: passa pelo resultado
+    return [dfMap $top M $Y [dfMap $top $X M $x]]
+}
+
+proc qc::dfMapHunks {hunks fwd x} {
     set off 0
-    foreach h $::qc::DF($top,hunks) {
-        lassign $h a b c d
-        if {$X eq "L"} {
-            lassign [list $a $b $c $d] s1 n1 s2 n2
-        } else {
-            lassign [list $c $d $a $b] s1 n1 s2 n2
-        }
-        if {$x < $s1} {return [expr {$x - $s1 + $s2}]}
+    foreach h $hunks {
+        if {$fwd} {lassign $h s1 n1 s2 n2} else {lassign $h s2 n2 s1 n1}
+        if {$x < $s1} {return [expr {$x + $off}]}
         if {$x < $s1 + $n1} {return [expr {$s2 + ($x - $s1) * double($n2) / $n1}]}
         set off [expr {$s2 + $n2 - $s1 - $n1}]
     }
     return [expr {$x + $off}]
 }
 
-# O outro lado acompanha a rolagem do lado X.
+# Os outros lados acompanham a rolagem do lado X.
 proc qc::dfSync {top X} {
     variable DF
     set t $DF($top,$X,t)
-    set o $DF($top,[expr {$X eq "L" ? "R" : "L"}],t)
-    if {[lindex [$t yview] 0] <= 0} {
-        $o yview moveto 0
-        return
-    }
     set i [$t index @0,0]
     set ln [lindex [split $i .] 0]
     set frac 0.0
@@ -9051,17 +9706,25 @@ proc qc::dfSync {top X} {
     if {$dl ne "" && [lindex $dl 3] > 0} {
         set frac [expr {max(0.0, min(1.0, double(4 - [lindex $dl 1]) / [lindex $dl 3]))}]
     }
-    set m [dfMap $top $X [expr {$ln + $frac}]]
-    set mi [expr {int(floor($m))}]
-    set mf [expr {$m - $mi}]
-    if {$mi < 1} {
-        set mi 1
-        set mf 0
-    }
-    $o yview $mi.0
-    if {$mf > 0} {
-        set dl [$o dlineinfo $mi.0]
-        if {$dl ne ""} {$o yview scroll [expr {int($mf * [lindex $dl 3])}] pixels}
+    foreach O $DF($top,sides) {
+        if {$O eq $X || ![info exists DF($top,$O,t)]} {continue}
+        set o $DF($top,$O,t)
+        if {[lindex [$t yview] 0] <= 0} {
+            $o yview moveto 0
+            continue
+        }
+        set m [dfMap $top $X $O [expr {$ln + $frac}]]
+        set mi [expr {int(floor($m))}]
+        set mf [expr {$m - $mi}]
+        if {$mi < 1} {
+            set mi 1
+            set mf 0
+        }
+        $o yview $mi.0
+        if {$mf > 0} {
+            set dl [$o dlineinfo $mi.0]
+            if {$dl ne ""} {$o yview scroll [expr {int($mf * [lindex $dl 3])}] pixels}
+        }
     }
 }
 
@@ -9079,9 +9742,9 @@ proc qc::dfDraw {top} {
     variable DF
     if {![winfo exists $top] || ![info exists DF($top,draw)]} {return}
     set DF($top,draw) 0
-    dfGutter $top L
-    dfGutter $top R
-    dfConn $top
+    set confs [dfConfs $top]
+    foreach X $DF($top,sides) {dfGutter $top $X $confs}
+    foreach P $DF($top,pairs) {dfConn $top $P $confs}
 }
 
 # Primeira e última linha à vista no widget t.
@@ -9099,7 +9762,7 @@ proc qc::dfY {t line} {
     return [expr {[winfo height $t] + 4}]
 }
 
-proc qc::dfGutter {top X} {
+proc qc::dfGutter {top X confs} {
     variable DF
     variable C
     set t $DF($top,$X,t)
@@ -9119,61 +9782,74 @@ proc qc::dfGutter {top X} {
             -font QcMono -fill $C(gutfg)
         incr ln
     }
-    set O [expr {$X eq "L" ? "R" : "L"}]
-    set arrows $DF($top,$O,edit)
     lassign [dfVisible $t] v0 v1
-    set k -1
-    foreach h $DF($top,hunks) {
-        incr k
-        lassign $h a b c d
-        if {$X eq "L"} {
-            set s $a
-            set cnt $b
-        } else {
-            set s $c
-            set cnt $d
-        }
-        if {$s + $cnt < $v0 || $s > $v1 + 1} {continue}
-        set y0 [dfY $t $s]
-        set y1 [expr {$cnt ? [dfY $t [expr {$s + $cnt}]] : $y0}]
-        if {$y1 >= -4 && $y0 <= $H + 4} {
+    set cur [lindex $DF($top,nav) [expr {max(-1, $DF($top,cur))}] 2]
+    set arrow [expr {$X eq "L" ? "»" : "«"}]
+    foreach P $DF($top,pairs) {
+        if {[string first $X $P] < 0} {continue}
+        set O [string trim $P $X]
+        set k -1
+        foreach h $DF($top,hunks,$P) {
+            incr k
+            lassign [dfRange $P $h $X] s cnt
+            if {$s + $cnt < $v0 || $s > $v1 + 1} {continue}
+            set y0 [dfY $t $s]
+            set y1 [expr {$cnt ? [dfY $t [expr {$s + $cnt}]] : $y0}]
+            if {$y1 < -4 || $y0 > $H + 4} {continue}
             # trecho atual: barra à esquerda
-            if {$k == $DF($top,cur)} {
+            if {[list $P $k] in $cur} {
                 $g create rectangle 0 $y0 3 [expr {max($y1, $y0 + 2)}] -fill $C(accent) -outline ""
             }
             # linhas só do outro lado: um traço no ponto correspondente
             if {!$cnt} {
-                $g create line 0 $y0 $w $y0 -fill [expr {$X eq "L" ? $C(gitadd) : "#c0504d"}]
+                $g create line 0 $y0 $w $y0 -fill [lindex $DF($top,col,[dfKind $P $h]) 1]
             }
-            if {$arrows} {
+            if {$DF($top,$O,edit) && [dfInConf $confs $P $h] < 0} {
                 set ya [expr {max($y0, 0) + $lh / 2}]
-                $g create text [expr {$w - 7}] $ya -anchor center \
-                    -text [expr {$X eq "L" ? "»" : "«"}] -fill $C(edfg) -font QcMonoB \
-                    -tags [list arr h$k]
-                $g bind h$k <1> [list qc::dfAccept $top $k $X]
+                $g create text [expr {$w - 7}] $ya -anchor center -text $arrow \
+                    -fill $C(edfg) -font QcMonoB -tags [list arr h$P$k]
+                $g bind h$P$k <1> [list qc::dfAccept $top $P $k $X]
             }
         }
+    }
+    set i -1
+    foreach c $confs {
+        incr i
+        lassign [dict get $c $X] s cnt
+        if {$s + $cnt < $v0 || $s > $v1 + 1} {continue}
+        set y0 [dfY $t $s]
+        set y1 [expr {$cnt ? [dfY $t [expr {$s + $cnt}]] : $y0}]
+        if {$y1 < -4 || $y0 > $H + 4} {continue}
+        set col [lindex $DF($top,col,conf) 1]
+        if {[dict get $c open]} {
+            $g create rectangle [expr {$w - 2}] $y0 $w [expr {max($y1, $y0 + 2)}] -fill $col -outline ""
+        }
+        if {$X eq "M" || [dict get $c act$X] eq ""} {continue}
+        $g create text [expr {$w - 8}] [expr {max($y0, 0) + $lh / 2}] -anchor center \
+            -text [expr {[dict get $c act$X] eq "add" ? "+" : $arrow}] -fill $col -font QcMonoB \
+            -tags [list arr c$i]
+        $g bind c$i <1> [list qc::dfConfAccept $top $i $X]
     }
     $g bind arr <Enter> [list $g configure -cursor hand2]
     $g bind arr <Leave> [list $g configure -cursor {}]
 }
 
-# Faixa entre os lados (lado a lado): liga cada trecho ao correspondente.
-proc qc::dfConn {top} {
+# Faixa entre dois lados vizinhos: liga cada trecho ao correspondente.
+proc qc::dfConn {top P confs} {
     variable DF
-    variable C
-    set cv $top.c
+    set cv [dfCanvas $top $P]
     $cv delete all
     if {![winfo ismapped $cv]} {return}
-    set L $DF($top,L,t)
-    set R $DF($top,R,t)
+    lassign [split $P ""] A B
+    set L $DF($top,$A,t)
+    set R $DF($top,$B,t)
     set W [winfo width $cv]
     set H [winfo height $cv]
     set dl [expr {[winfo rooty $L] - [winfo rooty $cv]}]
     set dr [expr {[winfo rooty $R] - [winfo rooty $cv]}]
     lassign [dfVisible $L] l0 l1
     lassign [dfVisible $R] r0 r1
-    foreach h $DF($top,hunks) {
+    foreach h $DF($top,hunks,$P) {
         lassign $h a b c d
         # fora da vista nos dois lados
         if {($a + $b < $l0 && $c + $d < $r0) || ($a > $l1 && $c > $r1)} {continue}
@@ -9182,7 +9858,10 @@ proc qc::dfConn {top} {
         set z0 [expr {[dfY $R $c] + $dr}]
         set z1 [expr {($d ? [dfY $R [expr {$c + $d}]] : [dfY $R $c]) + $dr}]
         if {max($y1, $z1) < 0 || min($y0, $z0) > $H} {continue}
-        lassign $DF($top,col,[expr {$b == 0 ? "add" : ($d == 0 ? "del" : "mod")}]) fill out
+        set kind [dfKind $P $h]
+        set i [dfInConf $confs $P $h]
+        if {$i >= 0 && [dict get [lindex $confs $i] open]} {set kind conf}
+        lassign $DF($top,col,$kind) fill out
         $cv create polygon 0 $y0 $W $z0 $W $z1 0 $y1 -fill $fill -outline $out
     }
 }
@@ -9191,10 +9870,9 @@ proc qc::dfConn {top} {
 
 proc qc::dfGo {top dir} {
     variable DF
-    set n [llength $DF($top,hunks)]
+    set n [llength $DF($top,nav)]
     if {!$n} {return}
-    set k [expr {$DF($top,cur) + $dir}]
-    if {$DF($top,cur) < 0} {set k [expr {$dir > 0 ? 0 : $n - 1}]}
+    set k [expr {max(-1, $DF($top,cur)) + $dir}]
     if {$k < 0 || $k >= $n} {
         set ::qc::status [expr {$k < 0 ? "Primeira diferença" : "Última diferença"}]
         return
@@ -9205,68 +9883,158 @@ proc qc::dfGo {top dir} {
 
 proc qc::dfShow {top k} {
     variable DF
-    lassign [lindex $DF($top,hunks) $k] a b c d
-    set L $DF($top,L,t)
-    set R $DF($top,R,t)
-    set DF($top,drv) L
-    $L yview [expr {max(1, $a - 4)}].0
-    dfSync $top L
-    foreach t [list $L $R] s [list $a $c] {$t mark set insert $s.0}
+    set g [lindex $DF($top,nav) $k]
+    set X $DF($top,main)
+    set DF($top,drv) $X
+    $DF($top,$X,t) yview [expr {max(1, [lindex $g 0] - 4)}].0
+    dfSync $top $X
+    foreach O $DF($top,sides) {$DF($top,$O,t) mark set insert [dfNavAt $top $g $O].0}
     dfStatus $top
     dfDrawSched $top
 }
 
-# Leva o trecho k do lado X para o outro (desfazível com Ctrl+Z lá).
-proc qc::dfAccept {top k X} {
+# Aplica as edições {início n texto} ao lado O, de baixo para cima e como uma
+# só para o desfazer.
+proc qc::dfEdit {top O edits} {
     variable DF
-    if {$DF($top,stale)} {
-        set ::qc::status "Comparando… tente de novo"
-        return
-    }
-    lassign [lindex $DF($top,hunks) $k] a b c d
-    set O [expr {$X eq "L" ? "R" : "L"}]
-    if {!$DF($top,$O,edit)} {return}
-    if {$X eq "L"} {
-        lassign [list $a $b $c $d] s1 n1 s2 n2
-    } else {
-        lassign [list $c $d $a $b] s1 n1 s2 n2
-    }
-    set src $DF($top,$X,t)
     set dst $DF($top,$O,t)
-    set txt [expr {$n1 ? [$src get $s1.0 [expr {$s1 + $n1}].0] : ""}]
     $dst edit separator
     $dst configure -autoseparators 0
-    if {$n2} {$dst delete $s2.0 [expr {$s2 + $n2}].0}
-    if {$txt ne ""} {$dst insert $s2.0 $txt}
+    foreach e [lsort -integer -decreasing -index 0 $edits] {
+        lassign $e s n txt
+        if {$n} {$dst delete $s.0 [expr {$s + $n}].0}
+        if {$txt ne ""} {$dst insert $s.0 $txt}
+    }
     $dst configure -autoseparators 1
     $dst edit separator
-    $dst mark set insert $s2.0
-    set DF($top,cur) [expr {$k - 1}]
+    if {[llength $edits]} {$dst mark set insert $s.0}
+    # o diff sai já: sem isto, o <<Modified>> o adiaria
+    $dst edit modified 0
     dfSched $top 0
+}
+
+# Posição logo depois do trecho deixado pela edição e.
+proc qc::dfAfter {e} {
+    lassign $e s n txt
+    return [expr {$s + [regexp -all \n $txt] + 0.5}]
+}
+
+proc qc::dfBusy {top} {
+    if {!$::qc::DF($top,stale)} {return 0}
+    set ::qc::status "Comparando… tente de novo"
+    return 1
+}
+
+# Edição que leva o trecho k do par P, do lado X, para o outro.
+proc qc::dfHunkEdit {top P k X} {
+    variable DF
+    set h [lindex $DF($top,hunks,$P) $k]
+    lassign [dfRange $P $h $X] s1 n1
+    lassign [dfRange $P $h [string trim $P $X]] s2 n2
+    return [list $s2 $n2 \
+        [expr {$n1 ? [$DF($top,$X,t) get $s1.0 [expr {$s1 + $n1}].0] : ""}]]
+}
+
+# Leva o trecho k do par P do lado X para o outro (desfazível com Ctrl+Z lá).
+proc qc::dfAccept {top P k X} {
+    variable DF
+    set O [string trim $P $X]
+    if {!$DF($top,$O,edit) || [dfBusy $top]} {return}
+    set e [dfHunkEdit $top $P $k $X]
+    set DF($top,follow) [list $O [dfAfter $e] 0]
+    dfEdit $top $O [list $e]
+}
+
+# Leva a diferença atual do lado X (L ou R) para o outro, ou para o
+# resultado, e passa à seguinte.
+proc qc::dfSend {top X} {
+    variable DF
+    set P [expr {$X eq "L" ? [lindex $DF($top,pairs) 0] : [lindex $DF($top,pairs) end]}]
+    set O [string trim $P $X]
+    if {!$DF($top,$O,edit)} {
+        set ::qc::status "O lado [expr {$O eq "L" ? "esquerdo" : "direito"}] é somente leitura"
+        return
+    }
+    set k $DF($top,cur)
+    if {$k < 0 || $k >= [llength $DF($top,nav)] || [dfBusy $top]} {return}
+    set confs [dfConfs $top]
+    set edits {}
+    foreach it [lindex $DF($top,nav) $k 2] {
+        lassign $it Q j
+        set i [dfInConf $confs $Q [lindex $DF($top,hunks,$Q) $j]]
+        if {$i >= 0} {
+            set act [dict get [lindex $confs $i] act$X]
+            if {$act ne ""} {dict set edits c$i [dfConfEdit $top $i $X $act]}
+        } elseif {$Q eq $P} {
+            dict set edits $j [dfHunkEdit $top $P $j $X]
+        }
+    }
+    set edits [dict values $edits]
+    if {![llength $edits]} {
+        set ::qc::status "Este trecho já está igual ao desse lado"
+        dfGo $top 1
+        return
+    }
+    # as linhas depois da última edição já contam o que as outras mudaram
+    set line 0
+    set d 0
+    foreach e [lsort -integer -index 0 $edits] {
+        set line [expr {[dfAfter $e] + $d}]
+        incr d [expr {[regexp -all \n [lindex $e 2]] - [lindex $e 1]}]
+    }
+    set DF($top,follow) [list $O $line 1]
+    dfEdit $top $O $edits
 }
 
 proc qc::dfAcceptAll {top X} {
     variable DF
-    set O [expr {$X eq "L" ? "R" : "L"}]
-    set dst $DF($top,$O,t)
-    $dst edit separator
-    $dst configure -autoseparators 0
-    $dst delete 1.0 end
-    $dst insert 1.0 [$DF($top,$X,t) get 1.0 end-1c]
-    $dst configure -autoseparators 1
-    $dst edit separator
-    dfSched $top 0
+    set P [expr {$X eq "L" ? [lindex $DF($top,pairs) 0] : [lindex $DF($top,pairs) end]}]
+    set O [string trim $P $X]
+    if {!$DF($top,$O,edit)} {return}
+    if {![llength $DF($top,conf)]} {
+        set n [expr {[lindex [split [$DF($top,$O,t) index end-1c] .] 0] - 1}]
+        dfEdit $top $O [list [list 1 $n [$DF($top,$X,t) get 1.0 end-1c]]]
+        return
+    }
+    # trecho a trecho, para não perder o lugar dos conflitos
+    if {[dfBusy $top]} {return}
+    set confs [dfConfs $top]
+    set edits {}
+    for {set i 0} {$i < [llength $confs]} {incr i} {
+        if {[dict get [lindex $confs $i] act$X] ne "" || [dict get [lindex $confs $i] actL] eq
+            [dict get [lindex $confs $i] actR]} {lappend edits [dfConfEdit $top $i $X set]}
+    }
+    set k 0
+    foreach h $DF($top,hunks,$P) {
+        if {[dfInConf $confs $P $h] < 0} {lappend edits [dfHunkEdit $top $P $k $X]}
+        incr k
+    }
+    dfEdit $top $O $edits
 }
 
-# Grava os lados alterados na aba (como uma edição desfazível) ou no arquivo.
+# Aplica (se o usuário quiser) as alterações pendentes; 0 = cancelado.
+proc qc::dfAskApply {top} {
+    if {![dfDirty $top]} {return 1}
+    set r [tk_messageBox -parent $top -icon question -type yesnocancel -title "Comparação" \
+        -message "Aplicar as alterações antes de fechar?"]
+    if {$r eq "cancel"} {return 0}
+    if {$r eq "yes"} {
+        dfApply $top
+        if {[winfo exists $top] && [dfDirty $top]} {return 0}
+    }
+    return 1
+}
+
+# Grava os lados alterados na aba (como uma edição desfazível), no arquivo ou
+# no index do git.
 proc qc::dfApply {top} {
     variable DF
-    set done 0
-    foreach X {L R} {
+    set done {}
+    foreach X $DF($top,sides) {
         if {!$DF($top,$X,edit)} {continue}
         set data [$DF($top,$X,t) get 1.0 end-1c]
         if {$data eq $DF($top,$X,orig)} {continue}
-        set out $data
+        set out [expr {$X eq "M" ? [dfResult $top] : $data}]
         if {!$DF($top,$X,nl) && [string index $out end] eq "\n"} {
             set out [string range $out 0 end-1]
         }
@@ -9280,36 +10048,263 @@ proc qc::dfApply {top} {
                 if {$r ne "yes"} {continue}
             }
             edReplace $tab $out
+            lappend done "aplicado na aba (falta salvar o arquivo)"
         } elseif {$DF($top,$X,file) ne ""} {
             if {[catch {writeFile $DF($top,$X,file) $out} err]} {
                 tk_messageBox -parent $top -icon error -title "Aplicar" -message $err
                 continue
             }
+            lappend done "gravado no arquivo"
+        } elseif {[llength $DF($top,$X,index)]} {
+            lassign $DF($top,$X,index) root path
+            # igual ao outro lado: com o \n no fim, como o editor grava
+            set O [expr {$X eq "L" ? "R" : "L"}]
+            if {$data eq [$DF($top,$O,t) get 1.0 end-1c]} {set out $data}
+            if {[catch {
+                if {[lindex [gitIndexEntry $root $path] 1] ne $DF($top,$X,isha)} {
+                    set r [tk_messageBox -parent $top -icon warning -type yesno \
+                        -title "Aplicar" -message "O index já tem outra versão deste arquivo." \
+                        -detail "Substituir o que está preparado para o commit pelo lado da comparação?"]
+                    if {$r ne "yes"} {continue}
+                }
+                set DF($top,$X,isha) [gitStage $root $path $out]
+            } err opts]} {
+                if {[dict get $opts -code] == 4} {continue}
+                tk_messageBox -parent $top -icon error -title "Aplicar" -message $err
+                continue
+            }
+            lappend done "preparado no index para o commit"
         } else {
             continue
         }
         set DF($top,$X,base) $out
         set DF($top,$X,orig) $data
-        incr done
     }
     dfStatus $top
-    if {$done} {
-        set ::qc::status [expr {$DF($top,R,tab) ne "" || $DF($top,L,tab) ne ""
-            ? "Alterações aplicadas na aba (falta salvar o arquivo)" : "Alterações gravadas"}]
+    if {![llength $done]} {return}
+    set ::qc::status "Alterações: [join $done {; }]"
+    if {[llength $DF($top,merge)]} {
+        set n [dfPending $top]
+        if {$n} {
+            append ::qc::status "; $n conflito(s) pendente(s) continuam com os marcadores"
+        } else {
+            mergeDone $top
+        }
+    } elseif {[dfPending $top]} {
+        append ::qc::status "; [dfPending $top] sem escolha: ficou o texto atual"
     }
 }
 
 proc qc::dfClose {top} {
-    if {[dfDirty $top]} {
-        set r [tk_messageBox -parent $top -icon question -type yesnocancel -title "Comparação" \
-            -message "Aplicar as alterações antes de fechar?"]
-        if {$r eq "cancel"} {return}
-        if {$r eq "yes"} {
-            dfApply $top
-            if {[dfDirty $top]} {return}
-        }
+    if {[dfAskApply $top]} {destroy $top}
+}
+
+# Conflitos resolvidos e aplicados na aba: salvar e avisar o git.
+proc qc::mergeDone {top} {
+    variable DF
+    lassign $DF($top,merge) root rel
+    set w [edResolve $DF($top,M,tab)]
+    if {$w eq "" || ![winfo exists $w]} {return}
+    if {[gitIndexEntry $root $rel] ne "conflito"} {return} ;# só na aba
+    set r [tk_messageBox -parent $top -icon question -type yesno -title "Conflitos" \
+        -message "Não há conflitos pendentes." \
+        -detail "Salvar $rel e marcá-lo como resolvido (git add)?"]
+    if {$r ne "yes" || ![saveTo $::qc::TB($w,file) $w]} {return}
+    if {[catch {exec -ignorestderr $::qc::gitExe -C $root --literal-pathspecs add -- $rel} err]} {
+        tk_messageBox -parent $top -icon error -title "Conflitos" -message $err
+        return
     }
+    set ::qc::status "Resolvido: $rel"
     destroy $top
+}
+
+# --- busca (Ctrl+F) em todos os quadros ou em um só ------------------------------
+
+proc qc::dfSideName {X} {return [dict get {L Esquerda M Resultado R Direita} $X]}
+
+proc qc::dfFindBar {top} {
+    set b [ttk::frame $top.find -padding {6 0 6 4}]
+    set v ::qc::DF($top
+    ttk::label $b.l -text "Localizar:"
+    ttk::entry $b.pat -textvariable $v,fpat) -width 28
+    ttk::button $b.prev -text "▲" -width 3 -takefocus 0 -command [list qc::dfFindNext $top 0]
+    ttk::button $b.next -text "▼" -width 3 -takefocus 0 -command [list qc::dfFindNext $top 1]
+    ttk::checkbutton $b.case -text "Aa" -takefocus 0 -variable $v,fcase) \
+        -command [list qc::dfFindMark $top 1]
+    ttk::checkbutton $b.re -text ".*" -takefocus 0 -variable $v,fre) \
+        -command [list qc::dfFindMark $top 1]
+    ttk::label $b.l2 -text "Em:"
+    ttk::combobox $b.side -state readonly -width 9 -takefocus 0 -textvariable $v,fside) \
+        -values [concat Todos [lmap X $::qc::DF($top,sides) {dfSideName $X}]]
+    bind $b.side <<ComboboxSelected>> "[list qc::dfFindMark $top 1]; [list focus $b.pat]"
+    ttk::label $b.info -textvariable $v,finfo) -foreground #8a8a8a
+    ttk::button $b.x -text "✕" -width 3 -style Tool.TButton -takefocus 0 \
+        -command [list qc::dfFindHide $top]
+    pack $b.l $b.pat $b.prev $b.next $b.case $b.re -side left -padx 2
+    pack $b.l2 -side left -padx {12 2}
+    pack $b.side -side left -padx 2
+    pack $b.info -side left -padx 8
+    pack $b.x -side right
+    trace add variable $v,fpat) write [list apply {{top args} {
+        after cancel $::qc::DF($top,fafter)
+        # tclint-disable-next-line command-args
+        set ::qc::DF($top,fafter) [after 120 [list qc::dfFindMark $top 1]]
+    }} $top]
+    bind $b.pat <Return> "[list qc::dfFindNext $top 1]; break"
+    bind $b.pat <Shift-Return> "[list qc::dfFindNext $top 0]; break"
+    bind $b.pat <Control-f> "[list $b.pat selection range 0 end]; break"
+}
+
+proc qc::dfFindShow {top} {
+    variable DF
+    set e $top.find.pat
+    if {!$DF($top,fon)} {pack $top.find -after $top.bar -side top -fill x}
+    set DF($top,fon) 1
+    # a seleção do lado com o foco (ou, sem ele, de qualquer um)
+    set all [lmap X $DF($top,sides) {set DF($top,$X,t)}]
+    foreach t [concat [list [focus -displayof $top]] $all] {
+        if {$t ni $all || ![llength [$t tag ranges sel]]} {continue}
+        set s [$t get sel.first sel.last]
+        if {[string first \n $s] < 0} {set DF($top,fpat) $s}
+        break
+    }
+    focus $e
+    $e selection range 0 end
+    $e icursor end
+    dfFindMark $top 1
+}
+
+# Fecha a barra; a ocorrência atual fica selecionada no lado dela.
+proc qc::dfFindHide {top} {
+    variable DF
+    set DF($top,fon) 0
+    after cancel $DF($top,fafter)
+    pack forget $top.find
+    set to $DF($top,$DF($top,drv),t)
+    foreach X $DF($top,sides) {
+        set t $DF($top,$X,t)
+        set r [$t tag ranges fcur]
+        if {[llength $r]} {
+            $t tag remove sel 1.0 end
+            $t tag add sel {*}$r
+            $t mark set insert [lindex $r 0]
+            set to $t
+        }
+        $t tag remove found 1.0 end
+        $t tag remove fcur 1.0 end
+    }
+    focus $to
+}
+
+# Chave de ordenação de uma posição: linhas correspondentes dos quadros
+# ficam juntas (a da esquerda antes).
+proc qc::dfFindKey {top X idx} {
+    variable DF
+    lassign [split $idx .] l c
+    set m [dfMap $top $X $DF($top,main) $l]
+    format %013.4f.%s.%09d.%09d $m [lsearch $DF($top,sides) $X] $l $c
+}
+
+# Refaz as ocorrências; jump = vai para a primeira a partir da vista.
+proc qc::dfFindMark {top {jump 0}} {
+    variable DF
+    if {![winfo exists $top] || !$DF($top,fon)} {return}
+    set pat $DF($top,fpat)
+    set e $top.find.pat
+    $e configure -style TEntry
+    set DF($top,finfo) ""
+    set DF($top,fhits) {}
+    set o {}
+    if {!$DF($top,fcase)} {lappend o -nocase}
+    if {$DF($top,fre)} {lappend o -regexp}
+    set hits {}
+    set per {}
+    foreach X $DF($top,sides) {
+        set name [dfSideName $X]
+        set t $DF($top,$X,t)
+        $t tag remove found 1.0 end
+        if {$pat eq "" || $DF($top,fside) ni [list Todos $name]} {
+            $t tag remove fcur 1.0 end
+            continue
+        }
+        set cnt {}
+        if {[catch {$t search {*}$o -all -count cnt -- $pat 1.0 end} found]} {
+            foreach s $DF($top,sides) {$DF($top,$s,t) tag remove fcur 1.0 end}
+            set DF($top,finfo) "regex inválida"
+            $e configure -style NotFound.TEntry
+            return
+        }
+        set r {}
+        foreach h $found n $cnt {
+            if {$n == 0} {continue}
+            set end [$t index "$h +${n}c"]
+            lappend r $h $end
+            lappend hits [list [dfFindKey $top $X $h] $X $h $end]
+        }
+        if {[llength $r]} {$t tag add found {*}$r}
+        lappend per "[string tolower $name] [expr {[llength $r] / 2}]"
+    }
+    if {$pat eq ""} {return}
+    set DF($top,fhits) [lsort -index 0 $hits]
+    if {![llength $hits]} {
+        foreach X $DF($top,sides) {$DF($top,$X,t) tag remove fcur 1.0 end}
+        set DF($top,finfo) "nenhuma"
+        $e configure -style NotFound.TEntry
+        return
+    }
+    set DF($top,finfo) "[llength $hits] ocorrência(s): [join $per {, }]"
+    if {$jump} {
+        foreach X $DF($top,sides) {$DF($top,$X,t) tag remove fcur 1.0 end}
+        dfFindGo $top 1
+    }
+}
+
+proc qc::dfFindNext {top fwd} {
+    variable DF
+    if {!$DF($top,fon) || $DF($top,fpat) eq ""} {dfFindShow $top; return}
+    # o texto pode ter mudado (ou a digitação ainda não foi processada)
+    after cancel $DF($top,fafter)
+    dfFindMark $top
+    dfFindGo $top $fwd
+}
+
+# Vai para a ocorrência seguinte/anterior à atual (ou ao começo da vista).
+proc qc::dfFindGo {top fwd} {
+    variable DF
+    set hits $DF($top,fhits)
+    set n [llength $hits]
+    if {!$n} {return}
+    set key ""
+    foreach X $DF($top,sides) {
+        set r [$DF($top,$X,t) tag ranges fcur]
+        if {[llength $r]} {set key [dfFindKey $top $X [lindex $r 0]]}
+    }
+    if {$key eq ""} {
+        set X $DF($top,drv)
+        set l [lindex [dfVisible $DF($top,$X,t)] 0]
+        set l [expr {int([dfMap $top $X $DF($top,main) $l])}]
+        # .! vem antes de qualquer ocorrência da linha
+        set key [format %013.4f.! $l]
+    }
+    if {$fwd} {
+        set k 0
+        while {$k < $n && [string compare [lindex $hits $k 0] $key] <= 0} {incr k}
+        if {$k == $n} {set k 0}
+    } else {
+        set k [expr {$n - 1}]
+        while {$k >= 0 && [string compare [lindex $hits $k 0] $key] >= 0} {incr k -1}
+        if {$k < 0} {set k [expr {$n - 1}]}
+    }
+    foreach X $DF($top,sides) {$DF($top,$X,t) tag remove fcur 1.0 end}
+    lassign [lindex $hits $k] - X from to
+    set t $DF($top,$X,t)
+    $t tag add fcur $from $to
+    # este lado passa a comandar a rolagem; o outro o acompanha
+    set DF($top,drv) $X
+    $t see $to
+    $t see $from
+    dfSync $top $X
+    set DF($top,finfo) "[expr {$k + 1}] de $n ([string tolower [dfSideName $X]])"
 }
 
 # Troca o texto do editor w por new, mexendo só nas linhas que mudaram (o
@@ -9377,7 +10372,9 @@ proc qc::diffHead {{w ""} {line 0}} {
     } else {
         set lt "$tail — HEAD"
     }
-    set top [diffOpen [dfSpec $lt $data path $f] \
+    if {[mergeFirst $w [$w get 1.0 end-1c] $data]} {return}
+    if {[catch {exec $::qc::gitExe -C $root rev-parse --verify --quiet HEAD:$rel} sha]} {set sha ""}
+    set top [diffOpen [dfSpec $lt $data edit 1 index [list $root $rel] isha $sha path $f] \
         [dfSpec "$tail — atual" [$w get 1.0 end-1c] edit 1 tab $w path $f] "$tail: HEAD × atual"]
     if {$top ne "" && $line > 0} {set ::qc::DF($top,goto) [list R $line]}
     return $top
@@ -9401,6 +10398,7 @@ proc qc::diffWithFile {} {
         set L [dfSpec [file tail $p] $data edit 1 file $p path $p]
     }
     set name [expr {$f eq "" ? "Sem título" : [file tail $f]}]
+    if {$f ne "" && [mergeFirst $w [$w get 1.0 end-1c] [dict get $L text]]} {return}
     diffOpen $L [dfSpec $name [$w get 1.0 end-1c] edit 1 tab $w path $f] \
         "[file tail $p] × $name"
 }
@@ -9755,8 +10753,12 @@ proc qc::ghDiff {top mode} {
             set abs [file normalize [file join $root $now]]
             set w [tabForFile $abs]
             if {$w ne ""} {
+                if {[mergeFirst $w [$w get 1.0 end-1c] $dataR]} {return}
                 set R [dfSpec "[file tail $abs] — atual" [$w get 1.0 end-1c] edit 1 tab $w path $abs]
             } elseif {[file isfile $abs] && ![catch {readFile $abs} data]} {
+                if {[llength [dfMarkers $data]] && ![llength [dfMarkers $dataR]]} {
+                    return [mergeOpen $root $now]
+                }
                 set R [dfSpec "[file tail $abs] — atual" $data edit 1 file $abs path $abs]
             } else {
                 set R [dfSpec "[file tail $abs] — não existe mais" "" path $abs]
@@ -10672,7 +11674,7 @@ proc qc::qoOpen {} {
 }
 
 # ---------------------------------------------------------------------------
-# Procurar (e substituir) em arquivos (Ctrl+Alt+F)
+# Procurar (e substituir) em arquivos (Ctrl+Shift+P)
 # ---------------------------------------------------------------------------
 # Procura nas abas abertas e em todos os arquivos de texto da pasta (até
 # 4 MB; binários ficam de fora), em segundo plano, em pedaços de ~15 ms; a
@@ -11437,6 +12439,12 @@ proc qc::quit {{restart 0}} {
 # Console e execução
 # ---------------------------------------------------------------------------
 
+namespace eval qc {
+    variable conGen 0      ;# conta as limpezas do console
+    variable lintShown     ;# lintShown(<editor>) = conGen quando o linter
+    array set lintShown {} ;# mostrou problemas dele no console
+}
+
 proc qc::conAppend {text tag} {
     variable con
     $con configure -state normal
@@ -11476,6 +12484,8 @@ proc qc::wrapLong {text col max} {
 
 proc qc::clearConsole {} {
     variable con
+    variable conGen
+    incr conGen
     $con configure -state normal
     $con delete 1.0 end
     $con configure -state disabled
@@ -11967,10 +12977,33 @@ proc qc::tipShowMsgs {w key msgs x a} {
     foreach ln [split [$t.t get 1.0 end-1c] \n] {
         set wmax [expr {max($wmax, min(100, [string length $ln]))}]
     }
-    $t.t configure -width $wmax
-    update idletasks
-    $t.t configure -height [$t.t count -displaylines 1.0 end] -state disabled
+    # linhas com a quebra por palavras: contadas aqui, porque o "count
+    # -displaylines" da janela ainda não exibida usa largura de 1 pixel (uma
+    # linha por letra: dica enorme e vazia)
+    set nl 0
+    foreach ln [split [$t.t get 1.0 end-1c] \n] {incr nl [wrapCount $ln $wmax]}
+    $t.t configure -width $wmax -height $nl -state disabled
     tipPlace $w $t $x $a
+}
+
+# Número de linhas de text quebrado por palavras em width colunas (como o
+# -wrap word do widget text).
+proc qc::wrapCount {text width} {
+    set n 1
+    set col 0
+    foreach wd [split $text " "] {
+        set len [string length $wd]
+        if {$col > 0 && $col + 1 + $len > $width} {
+            incr n
+            set col 0
+        }
+        set col [expr {$col == 0 ? $len : $col + 1 + $len}]
+        while {$col > $width} {
+            incr n
+            incr col -$width
+        }
+    }
+    return $n
 }
 
 proc qc::streamClosed {} {
@@ -12423,11 +13456,17 @@ proc qc::lintDone {code out err} {
         }
     }
     set quiet [expr {$LT(save) && $code eq "0" && [string trim $out$err] eq "" && ![llength $extra]}]
-    if {$quiet} {
+    # problemas deste editor ainda no console (verificação anterior): a
+    # verificação sem problemas aparece também, senão eles continuam lá como
+    # se valessem
+    variable lintShown
+    variable conGen
+    if {$quiet && !([info exists lintShown($LT(ed))] && $lintShown($LT(ed)) == $conGen)} {
         set ::qc::status "$LT(saved)  ·  nenhum problema ([runnerLabel $LT(tool)])"
         array unset LT
         return
     }
+    unset -nocomplain lintShown($LT(ed))
     if {$LT(save)} {toolHeader Verificando ::qc::LT}
     set n [toolOutput ::qc::LT $out $err]
     if {[llength $extra]} {
@@ -12446,7 +13485,10 @@ proc qc::lintDone {code out err} {
         set msg "[runnerLabel $LT(tool)] terminou com código de saída $code"
         conAppend "■ $msg\n" stderr
     }
-    if {$n > 0} {append msg " (passe o mouse na linha marcada)"}
+    if {$n > 0} {
+        append msg " (passe o mouse na linha marcada)"
+        set lintShown($LT(ed)) $conGen
+    }
     set ::qc::status [expr {$LT(save) ? "$LT(saved)  ·  $msg" : $msg}]
     array unset LT
 }
@@ -12920,7 +13962,8 @@ proc qc::showShortcuts {} {
                 "Shift+F6"               "Renomear símbolo em todos os arquivos"
                 "Ctrl+P / Ctrl+Shift+N"  "Ir para arquivo (nome:linha, @símbolo)"
                 "Ctrl+Alt+N"             "Ir para símbolo"
-                "Ctrl+Alt+F"             "Procurar/substituir em arquivos"
+                "Ctrl+Shift+P"           "Procurar/substituir em arquivos"
+                "Alt+letra / F10"        "Abrir menu (letra sublinhada)"
                 "Ctrl+Clique"            "Ir para definição (nome sublinhado)"
             }}
             {"Edição" {
@@ -12929,6 +13972,7 @@ proc qc::showShortcuts {} {
                 "Ctrl+Shift+↑ / ↓"       "Mover linha para cima / baixo"
                 "Ctrl+Shift+\[ / \]"     "Recolher / expandir bloco"
                 "Ctrl+/"                 "Comentar linhas"
+                "Ctrl+Shift+U / Ctrl+U"  "Maiúsculas / Minúsculas"
                 "Tab / Shift+Tab"        "Indentar / Desindentar"
                 "Ctrl+Espaço"            "Completar palavra"
                 "Ctrl+Shift+F"           "Formatar código"
@@ -12949,6 +13993,9 @@ proc qc::showShortcuts {} {
                 "Ctrl+Alt+D"             "Comparar com o HEAD"
                 "Ctrl+Alt+H"             "Histórico do arquivo"
                 "F7 / Shift+F7"          "Próxima / anterior diferença (comparação)"
+                "Alt+→ / Alt+←"          "Levar a diferença da esquerda / da direita (comparação)"
+                "Ctrl+F, F3"             "Localizar em todos os quadros (comparação)"
+                "Ctrl+Alt+M"             "Resolver conflitos do git"
                 "Ctrl+S (comparação)"    "Aplicar as alterações"
             }}
         }
@@ -16266,6 +17313,82 @@ proc qc::lang::scheme::arityWalk {items ar starts outVar} {
 
 proc qc::lang::scheme::lintExtra {text} {
     return [lint $text]
+}
+
+# hook sigMore: a assinatura de "(define-syntax nome" é só essa linha (o nome
+# não vem depois de um parêntese); no lugar dela, os padrões do syntax-rules
+# ou do syntax-case, como numa chamada: (_ a b ...) -> (nome a b ...).
+proc qc::lang::scheme::sigMore {lines L col sig E} {
+    set line [lindex $lines $L]
+    if {![regexp -indices {\((?:define-syntax|let-syntax|letrec-syntax)\s+$} \
+            [string range $line 0 $col-1] m]} {
+        return [list $sig $E]
+    }
+    set text [join [lrange $lines $L [expr {$L + 200}]] \n]
+    set i [expr {[lindex $m 0] + 1}]
+    if {[catch {sexpItems $text i} items] || [llength $items] < 3} {
+        return [list $sig $E]
+    }
+    set name [lindex $items 1 1]
+    set pats {}
+    macroPatterns [lindex $items 2] 0 pats
+    if {![llength $pats]} {return [list $sig $E]}
+    set out {}
+    foreach p $pats {
+        if {[llength $out] >= 8} {
+            lappend out "…"
+            break
+        }
+        if {[lindex $p 0] eq "s"} {
+            # macro de identificador: o padrão é só o nome
+            set s $name
+        } else {
+            set a [lindex $p 2]
+            set k [expr {$a + 1}]
+            sexpItems $text k
+            set sub [lindex $p 1]
+            set from [expr {[llength $sub] && [lindex $sub 0 0] eq "s"
+                ? [lindex $sub 0 2] + [string length [lindex $sub 0 1]] : $a + 1}]
+            set s "($name[string range $text $from $k-1]"
+            regsub -all {\s+} $s " " s
+            regsub {\( } $s "(" s
+        }
+        if {[string length $s] > 150} {set s "[string range $s 0 148]…"}
+        if {$s ni $out} {lappend out $s}
+    }
+    return [list [join $out \n] $E]
+}
+
+# Padrões (itens de sexpItems) das cláusulas do primeiro syntax-rules ou
+# syntax-case dentro de it (ex.: (lambda (stx) (syntax-case stx () ...))).
+proc qc::lang::scheme::macroPatterns {it depth outVar} {
+    upvar 1 $outVar out
+    if {[lindex $it 0] ne "l" || $depth > 4} {return 0}
+    set sub [lindex $it 1]
+    set h [lindex $sub 0]
+    set skip 0
+    if {[lindex $h 0] eq "s"} {
+        switch -- [lindex $h 1] {
+            syntax-rules {
+                # (syntax-rules (literais) cláusula ...), R7RS também
+                # (syntax-rules elipse (literais) cláusula ...)
+                set skip [expr {[lindex $sub 1 0] eq "s" ? 3 : 2}]
+            }
+            syntax-case {set skip 3}
+        }
+    }
+    if {$skip} {
+        foreach c [lrange $sub $skip end] {
+            if {[lindex $c 0] eq "l" && [llength [lindex $c 1]]} {
+                lappend out [lindex $c 1 0]
+            }
+        }
+        return 1
+    }
+    foreach x $sub {
+        if {[macroPatterns $x [expr {$depth + 1}] out]} {return 1}
+    }
+    return 0
 }
 
 # hook acMore: nomes gerados pelos define-record-type das abas abertas

@@ -49,10 +49,25 @@ pode ser interrompida a qualquer momento.
     comparação lado a lado (ou um sobre o outro), com as diferenças coloridas,
     o trecho alterado dentro da linha destacado e uma faixa ligando os
     trechos correspondentes. F7/Shift+F7 andam entre as diferenças; » e « na
-    margem levam um trecho para o outro lado; "Tudo da esquerda/direita"
-    aceita um lado inteiro; o lado editável também pode ser alterado à mão.
-    Aplicar (Ctrl+S) leva o resultado para a aba (que ainda precisa ser salva)
-    ou para o arquivo
+    margem levam um trecho para o resultado; "Tudo da esquerda/direita"
+    aceita um lado inteiro. Alt+→ e Alt+← levam o trecho atual (da esquerda e
+    da direita) e passam ao seguinte.
+    São três quadros: os dois lados e, no meio, o resultado, que também pode
+    ser alterado à mão. Ele começa com o que é comum aos dois, e cada diferença
+    é uma linha laranja a trocar por um dos lados; as que ficarem sem escolha
+    valem o texto atual. Aplicar (Ctrl+S) leva o resultado para a aba (que
+    ainda precisa ser salva) ou para o arquivo. O botão Dois quadros tira o do
+    meio: os trechos vão de um lado para o outro, e o que for levado para o
+    HEAD vai, ao aplicar, para o index do git (como um `git add` só daqueles
+    trechos).
+    Ctrl+F procura em todos os quadros ou só em um, com Aa e regex;
+    F3/Shift+F3 andam pelas ocorrências
+  - Resolver conflitos… (Ctrl+Alt+M), num merge ou rebase com conflitos: nosso
+    à esquerda, deles à direita e o resultado no meio, onde cada conflito é
+    uma linha laranja a substituir com », « ou à mão; depois de aceitar um
+    lado, + acrescenta o outro. Ao aplicar, os conflitos pendentes continuam
+    com os marcadores do git no arquivo; sem nenhum pendente, o editor oferece
+    salvar e fazer o `git add`
   - Histórico do arquivo (Ctrl+Alt+H, seguindo renomeações) e Histórico do
     repositório: lista de commits com filtro; para o commit escolhido, a
     mensagem e os arquivos alterados, com Comparar com o anterior, Comparar
@@ -62,7 +77,7 @@ pode ser interrompida a qualquer momento.
   mostra as abas e os recentes. `nome:120` abre na linha 120, `pasta/nome` casa o caminho e
   `@nome` (ou Ctrl+Alt+N) procura nos nomes definidos (proc, def, função…) das abas e da
   pasta. Nome igual, começo do nome e arquivos abertos/recentes vêm primeiro.
-- Procurar em arquivos (Ctrl+Alt+F): procura nas abas abertas e em todos os arquivos de
+- Procurar em arquivos (Ctrl+Shift+P): procura nas abas abertas e em todos os arquivos de
   texto da pasta, em segundo plano, com Aa (maiúsculas), Palavra inteira e regex, e um
   filtro de nomes (`*.tcl *.md`, `!*.min.js` exclui). Os resultados ficam agrupados por
   arquivo; ao selecionar um, o arquivo aparece embaixo num editor de verdade, já na linha e
@@ -556,6 +571,8 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Ctrl+Alt+D | Comparar com o HEAD |
 | Ctrl+Alt+H | Histórico do arquivo |
 | F7 / Shift+F7 | Próxima / anterior diferença (na comparação) |
+| Alt+→ / Alt+← | Levar a diferença da esquerda / da direita (na comparação) |
+| Ctrl+Alt+M | Resolver conflitos do git |
 | Ctrl+Q | Sair |
 | Ctrl+Z / Ctrl+Y | Desfazer / Refazer |
 | Ctrl+F / Ctrl+H | Localizar / Substituir |
@@ -567,7 +584,8 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Shift+F6 | Renomear símbolo em todos os arquivos |
 | Ctrl+P / Ctrl+Shift+N | Ir para arquivo (`nome:linha`, `@símbolo`) |
 | Ctrl+Alt+N | Ir para símbolo |
-| Ctrl+Alt+F | Procurar / substituir em arquivos |
+| Ctrl+Shift+P | Procurar / substituir em arquivos |
+| Alt+letra sublinhada / F10 | Abrir menu da barra (com o menu aberto, a letra sublinhada escolhe o item) |
 | Ctrl+D | Selecionar palavra / próxima ocorrência (vários cursores) |
 | Alt+F3 | Selecionar todas as ocorrências |
 | Ctrl+clique | Ir para definição (com Ctrl, o nome que tem definição fica sublinhado); fora de um nome assim, adicionar cursor |
@@ -578,6 +596,7 @@ o interpretador, as opções passadas a ele e os argumentos do programa.
 | Ctrl+Shift+↑ / ↓ | Mover linha (ou seleção) para cima / baixo |
 | Ctrl+Shift+[ / Ctrl+Shift+] | Recolher o bloco do cursor / expandir o da linha |
 | Ctrl+/ | Comentar/descomentar linhas |
+| Ctrl+Shift+U / Ctrl+U | Maiúsculas / minúsculas (seleção ou palavra do cursor) |
 | Ctrl+Shift+F | Formatar código |
 | F8 | Verificar código (linter) |
 | Ctrl+Espaço | Completar palavra |

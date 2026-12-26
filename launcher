@@ -8,7 +8,7 @@
 # variáveis do .zshrc (GOPATH, PATH...) também quando aberto fora do terminal
 source ~/.zshrc >/dev/null 2>&1
 
-TCODE=~/sources/tcl/tcode/tcode.tcl
+TCODE=~/sources/tcl/repos/tcode/tcode.tcl
 
 # sem argumentos: a pasta de onde foi chamado
 (( $# )) || set -- "$PWD"
