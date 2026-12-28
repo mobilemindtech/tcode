@@ -30,7 +30,7 @@ namespace eval qc::gradle {
     variable skipDirs {build out target bin node_modules}
     variable defaultPkgs {java.lang java.util java.io java.net groovy.lang groovy.util}
     variable maxItems 4000
-    variable format 3 ;# muda quando o init script passa a gravar outra coisa
+    variable format 4 ;# muda quando o init script passa a gravar outra coisa
 
     variable initScript {// Gerado pelo tcode (qconsole): classpath e classes para o autocompletar.
 import java.nio.file.FileSystems
@@ -95,6 +95,8 @@ allprojects { p ->
 
 rootProject {
     def paths = allprojects.collect { it.path == ':' ? ':tcodeClasspath' : it.path + ':tcodeClasspath' }
+    // módulos deste build: caminho <tab> pasta
+    def mods = allprojects.collect { it.path + '\t' + it.projectDir.absolutePath }
     def srcPaths = allprojects.collect { it.path == ':' ? ':tcodeSources' : it.path + ':tcodeSources' }
     tasks.register('tcodeSourcesIndex') {
         dependsOn srcPaths
@@ -145,6 +147,7 @@ rootProject {
             }
             def seen = new HashSet<String>()
             def sb = new StringBuilder()
+            mods.each { sb << 'M\t' << it << '\n' }
             int j = 0
             jars.each { path ->
                 def f = new File(path)
@@ -421,12 +424,14 @@ proc qc::gradle::loadCache {root {dir ""}} {
     set cls [dict create]
     set where [dict create]
     set jars {}
+    set mods {}
     set ext {}
     set jdk ""
     foreach line [split $data \n] {
         set p [split $line \t]
         switch -- [lindex $p 0] {
             J {lappend jars [lindex $p 1]}
+            M {lappend mods [lindex $p 1] [lindex $p 2]}
             C {
                 lassign $p - fqn kind jar
                 dict lappend cls [regsub {^.*\.} $fqn {}] [list $fqn $kind $jar]
@@ -440,6 +445,7 @@ proc qc::gradle::loadCache {root {dir ""}} {
     set G($root,cls) $cls
     set G($root,where) $where
     set G($root,jars) $jars
+    set G($root,mods) $mods
     set G($root,jdk) $jdk
     set G($root,ext) $ext
     # jars que sumiram (cache do Gradle limpo): o índice ainda serve para os
@@ -461,21 +467,30 @@ proc qc::gradle::missingJars {jars} {
 # os de todos os módulos. Vazio se o índice não existe ou está incompleto.
 proc qc::gradle::compileJars {root dir} {
     variable G
-    if {![info exists G($root,jars)] || ![llength $G($root,jars)]} {return {}}
+    if {![info exists G($root,mods)] || ![llength $G($root,mods)]} {return {}}
     set jars $G($root,jars)
-    set mod [::qc::findUp $dir {build.gradle build.gradle.kts}]
-    if {$mod ne ""} {
-        set id [regsub -all {[^A-Za-z0-9]} [file tail [file dirname $mod]] _]
-        set f [file join [cacheDir $root] run cp_$id.txt]
+    # o módulo mais interno que contém dir
+    set best ""
+    set id ""
+    foreach {path mdir} $G($root,mods) {
+        if {[string length $mdir] > [string length $best]
+            && ($dir eq $mdir || [string first $mdir/ $dir] == 0)} {
+            set best $mdir
+            set id [regsub -all {[^A-Za-z0-9]} $path _]
+        }
+    }
+    if {$best ne ""} {
+        set f [file join [cacheDir $root] run cp$id.txt]
         if {[file isfile $f] && ![catch {::qc::readFile $f} data]} {
             set l [lsearch -all -inline -not -exact [split [string trim $data] \n] ""]
             if {[llength $l]} {set jars $l}
         }
     }
     if {[missingJars $jars]} {
+        # limpo com o editor aberto: refaz o índice
+        set G($root,stamp) ""
         # refaz o índice já, sem esperar o intervalo do ensure
         unset -nocomplain G($root,checked)
-        set G($root,stamp) ""
         return {}
     }
     return $jars
@@ -483,18 +498,12 @@ proc qc::gradle::compileJars {root dir} {
 
 # Classes compiladas de cada módulo e, depois delas, os fontes (o groovyc
 # compila a partir deles o que ainda não foi compilado pelo Gradle).
+# Os módulos vêm do Gradle: uma pasta com build.gradle pode ser de outro build.
 proc qc::gradle::moduleDirs {root} {
+    variable G
     set classes {}
     set sources {}
-    set mods [list $root]
-    foreach pat {* */*} {
-        foreach n {build.gradle build.gradle.kts} {
-            foreach f [lsort [glob -nocomplain -directory $root -types f $pat/$n]] {
-                lappend mods [file dirname $f]
-            }
-        }
-    }
-    foreach m [lsort -unique $mods] {
+    foreach {- m} $G($root,mods) {
         foreach d {
             build/classes/groovy/main build/classes/java/main build/resources/main
             build/classes/groovy/test build/classes/java/test

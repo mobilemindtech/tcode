@@ -510,6 +510,13 @@ Detalhes por linguagem:
 | JavaScript | `prettier` | `node --check` (sintaxe) |
 
 - O verificador de Scheme segue o interpretador escolhido (cada implementação tem o seu).
+- Ao digitar `}`, o bloco que ela fecha é formatado na hora (recuo, espaços no
+  fim da linha e, em Groovy, C e JavaScript, `if(x){` → `if (x) {`), sem
+  ferramenta externa: Groovy, C, Go, JavaScript, CSS e JSON (chave
+  `closeFormat` da linguagem). Ctrl+Z desfaz só a formatação; desliga em Editar >
+  Formatar o bloco ao fechar }
+- Enquanto um formatador externo roda, o aviso "Formatando…" aparece no canto do
+  editor
 - Editar > Formatar ao salvar (por linguagem, desligado por padrão) formata
   o arquivo a cada salvamento. O formatador embutido do Scheme roda antes de
   gravar; as ferramentas externas rodam em segundo plano depois do Ctrl+S e

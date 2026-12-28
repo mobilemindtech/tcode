@@ -5,6 +5,7 @@
 # tclint-disable line-length
 qc::language css {
     name     CSS
+    closeFormat indent
     ext      {.css}
     comment  /*
     commentEnd */

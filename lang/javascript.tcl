@@ -7,6 +7,7 @@
 # tclint-disable line-length
 qc::language javascript {
     name     JavaScript
+    closeFormat c
     ext      {.js .mjs .cjs}
     comment  //
     commentRe {\s*//.*$}

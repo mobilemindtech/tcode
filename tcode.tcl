@@ -129,7 +129,7 @@ namespace eval qc {
     array set cfg {
         fontsize 11 wrap 0 autoclear 1 recent {} geometry 1100x800
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
-        terminal 0 termpos side termcmd "" tabs {} tabcur "" tabpv "" hoverdef 1
+        terminal 0 termpos side termcmd "" tabs {} tabcur "" tabpv "" hoverdef 1 closefmt 1
         pretty 1 mdpreview 1 mdonly 0 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
         split {} difforient horizontal diffws 0 diffmid 1
         rulers {80 120} rulerson 1 indentguides 1
@@ -170,7 +170,7 @@ namespace eval qc {
     variable langDefaults {
         name ? ext {} comment "#" commentEnd "" commentRe "" indent 4 tokens {} words {}
         defWords {} defTag defname defThroughBrace 0 capType "" numberWord ""
-        sub {} styles {} indentAfter {[\{\[\(]\s*$} dedentChars "\}\)\]"
+        closeFormat "" sub {} styles {} indentAfter {[\{\[\(]\s*$} dedentChars "\}\)\]"
         runners {} errPatterns {} col0 0 infoRe "" warnRe "" grayInfo 0
         templates {} autoPairs {() [] \{\} \"\" ''} rainbow 0 defPatterns {}
         docString 0 pretty {} linters {} formatters {} defWordsRe ""
@@ -838,6 +838,7 @@ proc qc::buildMenus {} {
     $m add checkbutton -label "Verificar ao salvar"
     $m add separator
     $m add command -label "Completar palavra" -accelerator Ctrl+Espaço -command {focus $::qc::ed; qc::acShow 1}
+    $m add checkbutton -label "Formatar o bloco ao fechar \}" -variable ::qc::cfg(closefmt)
     $m add checkbutton -label "Sugerir ao digitar" -variable ::qc::cfg(autocomp)
     $m add command -label "Importar nome no cursor" -accelerator Alt+Enter -command qc::importAtCursor
     $m add separator
@@ -4519,6 +4520,7 @@ proc qc::keyChar {ch state} {
     lassign [pairLists] o c
     if {$ch ni $o && $ch ni $c && $ch ni {) ] \}}} {return 0}
     typeChar $ch
+    if {$ch eq "\}"} {blockFormat}
     return 1
 }
 
@@ -4582,6 +4584,339 @@ proc qc::typeChar {ch} {
     $ed insert insert $ch
     $ed see insert
 }
+
+# ---------------------------------------------------------------------------
+# Formatar o bloco ao fechar a chave
+# ---------------------------------------------------------------------------
+# Ao digitar "}", o bloco que ela fecha é reindentado (e só ele), nas
+# linguagens com a chave closeFormat: "indent" (recuo e espaços no fim da
+# linha) ou "c" (também o espaçamento de if(...){ e }else{). É feito aqui
+# mesmo, sem ferramenta externa, para não atrasar a digitação.
+
+# Strings, comentários e chaves (o resto não interessa). Um "/regex/" só é
+# reconhecido depois de = ~ ( , :, que pode ser uma chave a contar.
+proc qc::bfRegex {id} {
+    set com [expr {$id eq "css" ? "" : {//[^\n]*|}}]
+    set raw [expr {$id eq "go" ? {`[^`]*`?} : {`(?:[^`\\]|\\.)*`?}}]
+    set tri [expr {$id ne "groovy" ? "" : {"""(?:[^"\\]|\\.|"(?!""))*(?:""")?|'''(?:[^'\\]|\\.|'(?!''))*(?:''')?|\$/(?:[^/$]|\$[/$]|\$(?![/$])|/(?!\$))*(?:/\$)?|}}]
+    set rx [expr {$id ni {groovy javascript} ? "" : {[=~(,:][ \t]*/(?![/*])(?:[^/\\\n]|\\.)+/|}}]
+    return "$com/\\*(?:\[^*\]|\\*(?!/))*(?:\\*/)?|$tri$rx\"(?:\[^\"\\\\\\n\]|\\\\.)*\"?|'(?:\[^'\\\\\\n\]|\\\\.)*'?|$raw|\[\]\[(){}\]"
+}
+
+# Largura do recuo (tab = um nível).
+proc qc::bfWidth {line unit} {
+    regexp {^[ \t]*} $line ws
+    return [string length [string map [list \t [string repeat " " $unit]] $ws]]
+}
+
+# Recuo que o arquivo usa: a diferença mais comum entre uma linha terminada
+# em "{" e a seguinte; def se não der para saber.
+proc qc::bfUnit {lines def} {
+    set n [dict create]
+    set prev ""
+    foreach l $lines {
+        if {[string trim $l] eq ""} {continue}
+        if {[string index [string trimright $prev] end] eq "\{" && [string index [string trimleft $l] 0] ne "\}"} {
+            set d [expr {[bfWidth $l $def] - [bfWidth $prev $def]}]
+            if {$d in {2 3 4 8}} {dict incr n $d}
+        }
+        set prev $l
+    }
+    set best $def
+    set max [expr {[dict exists $n $def] ? [dict get $n $def] : 1}]
+    dict for {d c} $n {
+        if {$c > $max} {set best $d; set max $c}
+    }
+    return $best
+}
+
+# text termina na "}" digitada (o que vem depois dela na linha está em tail).
+# Retorna {primeira linha (base 0) {linhas novas}}, ou "" se não há o que fazer.
+proc qc::bfFormat {id text tail unit tabs spacing} {
+    # 1. pilha de chaves até a que fecha
+    set end [expr {[string length $text] - 1}]
+    set stack {}
+    set lits {}
+    set open -1
+    foreach m [regexp -all -inline -indices -- [bfRegex $id] $text] {
+        lassign $m a z
+        set ch [string index $text $a]
+        if {$z > $a} {
+            if {$ch eq "("} {lappend stack ( $a}
+            # o caractere antes de /regex/ não é parte dela
+            lappend lits [expr {$ch in {= ~ ( , :} ? $a + 1 : $a}] $z
+            if {$z >= $end} {return ""}
+            continue
+        }
+        if {$ch in {( [ \{}} {
+            lappend stack $ch $a
+        } elseif {$ch in {) \] \}}} {
+            if {![llength $stack]} {return ""}
+            if {[lindex $stack end-1] ne [string map {) ( \] [ \} \{} $ch]} {return ""}
+            set o [lindex $stack end]
+            if {$a == $end} {set open $o}
+            set stack [lrange $stack 0 end-2]
+            # par que começou numa linha anterior: from(<fim>) = início
+            if {[string first \n [string range $text $o $a]] >= 0} {set from($a) $o}
+        }
+    }
+    if {$open < 0} {return ""}
+    set s0 [expr {[string last \n $text $open] + 1}]
+    if {[string first \n $text $open] < 0} {return ""}
+    set first [regexp -all \n [string range $text 0 $s0-1]]
+
+    # recuo da instrução que abre o bloco: ela pode ter começado antes da
+    # linha da chave, numa condição quebrada em várias linhas
+    set b0 $s0
+    while 1 {
+        set to $b0
+        foreach c [array names from] {
+            if {$c >= $b0 && $c < $open && $from($c) < $to} {
+                set to [expr {[string last \n $text $from($c)] + 1}]
+            }
+        }
+        if {$to == $b0 && $b0 > 0} {
+            set q [expr {[string last \n $text $b0-2] + 1}]
+            if {[regexp {(?:&&|\|\|)[ \t]*$} [string range $text $q $b0-2]]} {set to $q}
+        }
+        if {$to >= $b0} {break}
+        set b0 $to
+    }
+    set base0 [bfWidth [string range $text $b0 $s0+200] $unit]
+
+    # 2. o bloco com strings (\x01) e comentários (espaço) mascarados; as
+    # linhas que começam dentro deles: inside(<linha>) = s | c<linha inicial>
+    set block [string range $text $s0 end]
+    set mask ""
+    set p 0
+    foreach {a z} $lits {
+        if {$a < $s0} {continue}
+        set a [expr {$a - $s0}]
+        set z [expr {$z - $s0}]
+        set lit [string range $block $a $z]
+        set isCom [regexp {^/[/*]} $lit]
+        append mask [string range $block $p $a-1] \
+            [regsub -all {[^\n]} $lit [expr {$isCom ? " " : "\x01"}]]
+        set nl [regexp -all \n $lit]
+        if {$nl} {
+            set l0 [regexp -all \n [string range $block 0 $a]]
+            for {set k 1} {$k <= $nl} {incr k} {
+                set inside([expr {$l0 + $k}]) [expr {$isCom ? "c$l0" : "s"}]
+            }
+        }
+        set p [expr {$z + 1}]
+    }
+    append mask [string range $block $p end]
+    set raw [split $block \n]
+    set msk [split $mask \n]
+
+    # 3. recuo de cada linha. Pilha: {recuo novo e antigo da linha que abriu,
+    # conteúdo alinhado?, switch?, já teve case?}
+    set st {}
+    set out {}
+    set i -1
+    set prev ""
+    set stmt {0 0} ;# {novo antigo} da última linha que não é continuação
+    set extra 0 ;# corpo sem chaves de if/for/while/else
+    foreach r $raw m $msk {
+        incr i
+        set old [bfWidth $r $unit]
+        set body [string trimleft $r " \t"]
+        set mt [string trim $m]
+        set cut 0
+        set asis 0
+        set lbase "" ;# recuo {novo antigo} de quem abre chaves nesta linha
+        if {$i == 0} {
+            set lbase [list $base0 $base0]
+            set ind $old
+            set stmt [list $ind $old]
+        } elseif {[info exists inside($i)]} {
+            if {$inside($i) eq "s"} {
+                set asis 1
+                set ind $old
+            } else {
+                set l0 [string range $inside($i) 1 end]
+                set ind [expr {max(0, $old + $news($l0) - $olds($l0))}]
+            }
+        } elseif {[string trim $body] eq ""} {
+            lappend out ""
+            continue
+        } else {
+            regexp {^[\]\)\}\s]*} $mt lead
+            set cut [regexp -all {[\]\)\}]} $lead]
+            set isCase 0
+            if {$cut} {
+                for {set k 0} {$k < $cut && [llength $st]} {incr k} {
+                    set top [lindex $st end]
+                    set st [lrange $st 0 end-1]
+                }
+                set ind [lindex $top 0]
+                set extra 0
+                # .a { } seguido de .b: continua a instrução do começo
+                set stmt [lindex $top 6]
+            } else {
+                set top [lindex $st end]
+                lassign $top base obase aligned sw case
+                set ind [expr {$base + $unit}]
+                set isCase [expr {$sw ne "" && $sw && [regexp {^(?:case\M.*|default\s*)(?::|->)} $mt]}]
+                set cont [expr {!$isCase && $mt ne "" && $prev ne "" && [bfCont $id $prev $mt [lindex $top 5]]}]
+                if {$aligned} {
+                    set ind [expr {max(0, $base + $old - $obase)}]
+                } elseif {$cont} {
+                    lassign $stmt sn so
+                    set d [expr {$old - $so}]
+                    set ind [expr {$sn + ($d > 0 ? $d
+                        : $id eq "css" || [string index $prev 0] in {) \] \}} ? 0 : $unit)}]
+                    # condição em várias linhas: o corpo segue a instrução
+                    if {![string match .* $mt] && $id ne "css"} {set lbase $stmt}
+                } elseif {$isCase} {
+                    # "case" na coluna do switch também é um estilo: vale o
+                    # do primeiro (no Go é sempre assim)
+                    if {!$case} {set case [expr {$id eq "go" || $old <= $obase ? 2 : 1}]}
+                    if {$case == 2} {set ind $base}
+                    lset st end 4 $case
+                    set extra 0
+                } else {
+                    if {$case == 1} {incr ind $unit}
+                    if {$extra && [string index $mt 0] ne "\{"} {incr ind $extra}
+                }
+                if {!$cont && $mt ne ""} {set stmt [list $ind $old]}
+            }
+            # diretivas do C ficam onde estão
+            if {$id eq "c" && [string index $body 0] eq "#"} {set asis 1}
+        }
+        set news($i) $ind
+        set olds($i) $old
+
+        # chaves da linha (as do começo já saíram da pilha)
+        if {$lbase eq ""} {set lbase [list $ind $old]}
+        set n 0
+        foreach b [regexp -all -inline -indices {[][(){}]} $m] {
+            set x [lindex $b 0]
+            set ch [string index $m $x]
+            if {$ch in {) \] \}}} {
+                if {[incr n] > $cut} {
+                    if {[llength $st]} {set lbase [lrange [lindex $st end] 0 1]}
+                    set st [lrange $st 0 end-1]
+                }
+                continue
+            }
+            set rest [string trim [string range $m $x+1 end]]
+            set al [expr {$rest ne "" && ![regexp {^[^\{\}()]*->$} $rest]}]
+            set isSw [expr {$ch eq "\{" && [regexp {\mswitch\M} $m]}]
+            # conteúdo alinhado: a referência é a própria linha
+            lassign $lbase bn bo
+            if {$al} {lassign [list $ind $old] bn bo}
+            lappend st [list $bn $bo $al $isSw 0 $ch $stmt]
+        }
+        if {$mt ne ""} {
+            set prev $mt
+            if {[regexp {^(?:\}\s*)?(?:(?:else\s+)?if|for|while)\s*\(.*\)$|^(?:\}\s*)?else$} $mt]
+                && [regexp -all {\(} $mt] == [regexp -all {\)} $mt] && $id in {groovy c javascript}} {
+                incr extra $unit
+            } else {
+                set extra 0
+            }
+        }
+
+        if {$asis} {
+            lappend out $r
+            continue
+        }
+        if {$spacing eq "c"} {
+            set body [bfSpacing $body [string range $m end-[expr {[string length $body] - 1}] end]]
+        }
+        # espaços no fim da linha, menos os de uma string que continua
+        if {![info exists inside([expr {$i + 1}])] || $inside([expr {$i + 1}]) ne "s"} {
+            if {$i < [llength $raw] - 1} {set body [string trimright $body " \t"]}
+        }
+        if {$body eq ""} {
+            lappend out ""
+        } elseif {$i == 0} {
+            regexp {^[ \t]*} $r ws
+            lappend out $ws$body
+        } elseif {$tabs} {
+            lappend out [string repeat \t [expr {$ind / $unit}]][string repeat " " [expr {$ind % $unit}]]$body
+        } else {
+            lappend out [string repeat " " $ind]$body
+        }
+    }
+    return [list $first $out]
+}
+
+# A linha mt continua a instrução da anterior? (as duas já mascaradas)
+proc qc::bfCont {id prev mt open} {
+    if {$id eq "json"} {return 0}
+    if {$id eq "css"} {return [expr {![regexp {[;\{\}]$} $prev]}]}
+    if {[regexp {^(?:\?\.|\*\.|\.(?!\.)|\?|:(?!:)|&&|\|\||[+*/%](?!\+)|==|!=|<=|>=)} $mt]} {return 1}
+    # só no corpo de { }: em ( ) e [ ] cada linha é um item
+    if {$open ne "\{"} {return 0}
+    if {$id eq "groovy" && [regexp {,$} $prev]} {return 1}
+    return [expr {[regexp {(?:[=+*%&|?]|[^-+]-|\\)$} $prev] && ![regexp {(?:\+\+)$} $prev]}]
+}
+
+# if(x){ -> if (x) {   }else{ -> } else {   (m = body com literais mascarados)
+proc qc::bfSpacing {body m} {
+    set at {}
+    foreach re {
+        {(?:^|[^.\w$])(?:if|for|while|switch|catch)()\(}
+        {\)()\{}
+        {\}()(?:else|catch|finally|while)\M}
+        {(?:^|[^.\w$])(?:else|try|do|finally)()\{}
+    } {
+        foreach {- g} [regexp -all -inline -indices -- $re $m] {lappend at [lindex $g 0]}
+    }
+    foreach x [lsort -integer -decreasing -unique $at] {
+        set body [string range $body 0 $x-1]\ [string range $body $x end]
+    }
+    return $body
+}
+
+# Chamada depois de digitar "}" (o cursor está logo depois dela).
+proc qc::blockFormat {} {
+    variable ed
+    variable cfg
+    set mode [lget closeFormat]
+    if {!$cfg(closefmt) || $mode eq "" || [llength $::qc::mcur]} {return}
+    lassign [split [$ed index insert] .] L col
+    if {$L < 2 || [$ed get "insert -1c"] ne "\}"} {return}
+    set text [$ed get 1.0 insert]
+    if {[string length $text] > 200000} {return}
+    set tail [$ed get insert "insert lineend"]
+    set lines [split $text \n]
+    set unit [bfUnit $lines [lget indent]]
+    set tabs [lget useTabs]
+    if {!$tabs} {
+        set nt [llength [lsearch -all -glob $lines "\t*"]]
+        set tabs [expr {$nt > 0 && $nt > [llength [lsearch -all -glob $lines " *"]]}]
+    }
+    if {[catch {bfFormat $::qc::lang $text $tail $unit $tabs $mode} r] || $r eq ""} {return}
+    lassign $r first new
+    set k $first
+    set chg {}
+    foreach n $new {
+        set o [lindex $lines $k]
+        incr k
+        if {$n ne $o} {lappend chg $k $o $n}
+    }
+    if {![llength $chg]} {return}
+    atomic {
+        foreach {ln o n} $chg {
+            set to [expr {$ln == $L ? "$ln.$col" : "$ln.end"}]
+            regexp {^[ \t]*} $o wo
+            regexp {^[ \t]*} $n wn
+            if {[string range $o [string length $wo] end] eq [string range $n [string length $wn] end]} {
+                # só o recuo: o resto da linha mantém o destaque
+                $ed replace $ln.0 $ln.[string length $wo] $wn
+            } else {
+                $ed replace $ln.0 $to $n
+            }
+            if {$ln == $L} {$ed mark set insert $ln.[string length $n]}
+        }
+    }
+    $ed see insert
+}
+
 
 # Backspace: apaga a seleção, ou o caractere anterior; num par vazio
 # ("(|)", "\"|\"") apaga os dois.
@@ -13787,7 +14122,33 @@ proc qc::formatCode {{onSave 0}} {
     set FT(save) $onSave
     set wd [expr {$file eq "" ? [pwd] : [file dirname $file]}]
     set ::qc::status "Formatando com [runnerLabel $t]…"
+    set FT(t0) [clock milliseconds]
+    # só aparece se demorar (formatadores rápidos não piscam)
+    after 150 [list qc::fmtBusy $ed $FT(t0)]
     toolExec [toolCmd $t $exe $path $wd] $wd qc::formatDone
+}
+
+# Aviso animado no canto do editor enquanto a formatação t0 estiver em
+# andamento; some sozinho quando ela termina, dê certo ou não.
+proc qc::fmtBusy {ed t0 {i 0}} {
+    variable FT
+    variable C
+    if {![winfo exists $ed]} {return}
+    set b $ed.fmtbusy
+    if {![info exists FT(t0)] || $FT(t0) != $t0} {
+        # outra formatação já pode estar usando o aviso
+        if {![info exists FT(ed)] || $FT(ed) ne $ed} {destroy $b}
+        return
+    }
+    if {![winfo exists $b]} {
+        label $b -background $C(accent) -foreground #ffffff -font TkDefaultFont \
+            -padx 10 -pady 4 -bd 0 -cursor watch
+        place $b -relx 1 -x -14 -y 10 -anchor ne
+    }
+    raise $b
+    set secs [expr {([clock milliseconds] - $t0) / 1000}]
+    $b configure -text "[lindex {◐ ◓ ◑ ◒} [expr {$i % 4}]]  Formatando…[expr {$secs ? " $secs s" : ""}]"
+    after 150 [list qc::fmtBusy $ed $t0 [incr i]]
 }
 
 proc qc::formatDone {code out err} {
@@ -16807,6 +17168,7 @@ case class Pessoa(nome: String, idade: Int) derives ReadWriter
 # tclint-disable line-length
 qc::language groovy {
     name     Groovy
+    closeFormat c
     ext      {.groovy .gvy .gy .gsh .gradle}
     comment  //
     commentRe {\s*//.*$}

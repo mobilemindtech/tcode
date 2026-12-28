@@ -18,6 +18,7 @@
 # tclint-disable line-length
 qc::language go {
     name       Go
+    closeFormat indent
     ext        {.go}
     comment    //
     commentRe  {[ \t]//[^"`]*$}

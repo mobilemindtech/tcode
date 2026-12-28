@@ -13,6 +13,7 @@
 # tclint-disable line-length
 qc::language c {
     name       C
+    closeFormat c
     ext        {.c .h}
     comment    //
     commentRe  {[ \t]//[^"]*$}

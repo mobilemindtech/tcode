@@ -8,6 +8,7 @@
 # tclint-disable line-length
 qc::language json {
     name       JSON
+    closeFormat indent
     ext        {.json .jsonc .geojson .webmanifest .babelrc .eslintrc}
     comment    //
     indent     2
