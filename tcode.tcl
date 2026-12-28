@@ -4632,7 +4632,7 @@ proc qc::bfUnit {lines def} {
 
 # text termina na "}" digitada (o que vem depois dela na linha está em tail).
 # Retorna {primeira linha (base 0) {linhas novas}}, ou "" se não há o que fazer.
-proc qc::bfFormat {id text tail unit tabs spacing} {
+proc qc::bfFormat {id text tail unit tabs spacing {base ""}} {
     # 1. pilha de chaves até a que fecha
     set end [expr {[string length $text] - 1}]
     set stack {}
@@ -4682,7 +4682,7 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
         if {$to >= $b0} {break}
         set b0 $to
     }
-    set base0 [bfWidth [string range $text $b0 $s0+200] $unit]
+    set base0 [expr {$base ne "" ? $base : [bfWidth [string range $text $b0 $s0+200] $unit]}]
 
     # 2. o bloco com strings (\x01) e comentários (espaço) mascarados; as
     # linhas que começam dentro deles: inside(<linha>) = s | c<linha inicial>
@@ -4702,6 +4702,12 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
             set l0 [regexp -all \n [string range $block 0 $a]]
             for {set k 1} {$k <= $nl} {incr k} {
                 set inside([expr {$l0 + $k}]) [expr {$isCom ? "c$l0" : "s"}]
+            }
+            # SQL: o texto também é alinhado, {linha inicial, menor recuo}
+            if {$id eq "groovy" && [set min [bfSql $lit $unit]] >= 0} {
+                for {set k 1} {$k <= $nl} {incr k} {
+                    set sql([expr {$l0 + $k}]) [list $l0 $min [expr {$k == $nl}]]
+                }
             }
         }
         set p [expr {$z + 1}]
@@ -4731,7 +4737,10 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
             set ind $old
             set stmt [list $ind $old]
         } elseif {[info exists inside($i)]} {
-            if {$inside($i) eq "s"} {
+            if {[info exists sql($i)] && [string trim $body] ne ""} {
+                lassign $sql($i) l0 min last
+                set ind [expr {$last ? $news($l0) : $news($l0) + $unit + $old - $min}]
+            } elseif {$inside($i) eq "s"} {
                 set asis 1
                 set ind $old
             } else {
@@ -4750,18 +4759,21 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
                     set top [lindex $st end]
                     set st [lrange $st 0 end-1]
                 }
-                set ind [lindex $top 0]
+                set ind [bfKeep $id $top $old $unit 0]
                 set extra 0
                 # .a { } seguido de .b: continua a instrução do começo
                 set stmt [lindex $top 6]
             } else {
                 set top [lindex $st end]
                 lassign $top base obase aligned sw case
-                set ind [expr {$base + $unit}]
+                set ind [bfKeep $id $top $old $unit 1]
                 set isCase [expr {$sw ne "" && $sw && [regexp {^(?:case\M.*|default\s*)(?::|->)} $mt]}]
                 set cont [expr {!$isCase && $mt ne "" && $prev ne "" && [bfCont $id $prev $mt [lindex $top 5]]}]
                 if {$aligned} {
                     set ind [expr {max(0, $base + $old - $obase)}]
+                } elseif {$mt eq "" && $old == $obase} {
+                    # comentário na coluna de quem abriu o bloco: fica nela
+                    set ind $base
                 } elseif {$cont} {
                     lassign $stmt sn so
                     set d [expr {$old - $so}]
@@ -4796,7 +4808,10 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
             set ch [string index $m $x]
             if {$ch in {) \] \}}} {
                 if {[incr n] > $cut} {
-                    if {[llength $st]} {set lbase [lrange [lindex $st end] 0 1]}
+                    if {[llength $st]} {
+                        set lbase [lrange [lindex $st end] 0 1]
+                        set stmt [lindex $st end 6]
+                    }
                     set st [lrange $st 0 end-1]
                 }
                 continue
@@ -4811,8 +4826,7 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
         }
         if {$mt ne ""} {
             set prev $mt
-            if {[regexp {^(?:\}\s*)?(?:(?:else\s+)?if|for|while)\s*\(.*\)$|^(?:\}\s*)?else$} $mt]
-                && [regexp -all {\(} $mt] == [regexp -all {\)} $mt] && $id in {groovy c javascript}} {
+            if {$id in {groovy c javascript} && [bfHeader $mt]} {
                 incr extra $unit
             } else {
                 set extra 0
@@ -4844,13 +4858,79 @@ proc qc::bfFormat {id text tail unit tabs spacing} {
     return [list $first $out]
 }
 
+# Reindenta o texto inteiro, como se fosse o conteúdo de um bloco de recuo
+# negativo; sem mudança se as chaves não fecham.
+proc qc::bfAll {id text {spacing indent}} {
+    set lines [split $text \n]
+    set unit [lget indent $id]
+    set nt [llength [lsearch -all -glob $lines "\t*"]]
+    set tabs [expr {$nt > 0 && $nt > [llength [lsearch -all -glob $lines " *"]]}]
+    set r [bfFormat $id "\{\n$text\n\}" "" $unit $tabs $spacing -$unit]
+    if {$r eq "" || [lindex $r 0] != 0} {return $text}
+    set new [join [lrange [lindex $r 1] 1 end-1] \n]
+    # só espaços podem ter mudado
+    if {[regsub -all {[ \t]} $new ""] ne [regsub -all {[ \t]} $text ""]} {return $text}
+    return $new
+}
+
+# String de aspas triplas só com SQL (ou HQL), em que o recuo não faz
+# diferença: o menor recuo do texto; -1 = outra coisa, não mexer.
+proc qc::bfSql {lit unit} {
+    set q [string range $lit 0 2]
+    if {$q ni [list \'\'\' \"\"\"] || [string length $lit] < 6 || [string range $lit end-2 end] ne $q} {return -1}
+    set lines [split [string range $lit 3 end-3] \n]
+    # o texto começa e termina em linhas próprias
+    if {[string trim [lindex $lines 0]] ne "" || [string trim [lindex $lines end]] ne ""} {return -1}
+    set txt [string trim [join $lines \n]]
+    if {![regexp -nocase {^(?:select\s.*\sfrom\s|insert\s+into\s|update\s+\S+\s.*\mset\s|delete\s+from\s|with\s+\w+\s+as\s*\(|from\s+[\w.]+\s+(?:as\s+)?\w+\s)} "$txt "]} {return -1}
+    set min -1
+    foreach l $lines {
+        # texto SQL entre aspas que passa de uma linha para outra: não mexer
+        foreach c {' \" `} {
+            if {([string length $l] - [string length [string map [list $c ""] $l]]) % 2} {return -1}
+        }
+        if {[string index $l end] eq "\\"} {return -1}
+        if {[string trim $l] eq ""} {continue}
+        set w [bfWidth $l $unit]
+        if {$min < 0 || $w < $min} {set min $w}
+    }
+    return $min
+}
+
+# Recuo dentro (level 1) ou no fechamento (0) do bloco top. Em ( ) e [ ],
+# um recuo maior, mas de níveis inteiros, é escolha de quem escreveu: fica.
+proc qc::bfKeep {id top old unit level} {
+    lassign $top base obase
+    set d [expr {$old - $obase}]
+    if {[lindex $top 5] ne "\{" && $id ne "json" && $d > $level * $unit && $d <= 2 * $unit && $d % $unit == 0} {
+        return [expr {$base + $d}]
+    }
+    return [expr {$base + $level * $unit}]
+}
+
+# Só o cabeçalho de um if/for/while (ou else), com o corpo na linha seguinte?
+proc qc::bfHeader {mt} {
+    if {[regexp {^(?:\}\s*)?else$} $mt]} {return 1}
+    if {![regexp {^(?:\}\s*)?(?:(?:else\s+)?if|for|while)\s*(\(.*\))$} $mt -> p]} {return 0}
+    # o parêntese da condição tem que fechar só no fim da linha
+    set n 0
+    set last [expr {[string length $p] - 1}]
+    foreach b [regexp -all -inline -indices {[()]} $p] {
+        set x [lindex $b 0]
+        incr n [expr {[string index $p $x] eq "(" ? 1 : -1}]
+        if {$n == 0 && $x < $last} {return 0}
+    }
+    return [expr {$n == 0}]
+}
+
 # A linha mt continua a instrução da anterior? (as duas já mascaradas)
 proc qc::bfCont {id prev mt open} {
     if {$id eq "json"} {return 0}
     if {$id eq "css"} {return [expr {![regexp {[;\{\}]$} $prev]}]}
     if {[regexp {^(?:\?\.|\*\.|\.(?!\.)|\?|:(?!:)|&&|\|\||[+*/%](?!\+)|==|!=|<=|>=)} $mt]} {return 1}
-    # só no corpo de { }: em ( ) e [ ] cada linha é um item
-    if {$open ne "\{"} {return 0}
+    if {$id eq "groovy" && [regexp {^(?:import|package)\M} $prev]} {return 0}
+    # em ( ) e [ ] cada linha é um item
+    if {$open ne "\{"} {return [regexp {(?:&&|\|\||[?+=])$} $prev]}
     if {$id eq "groovy" && [regexp {,$} $prev]} {return 1}
     return [expr {[regexp {(?:[=+*%&|?]|[^-+]-|\\)$} $prev] && ![regexp {(?:\+\+)$} $prev]}]
 }
@@ -8516,9 +8596,12 @@ proc qc::updateTitle {} {
 
 proc qc::confirmDiscard {} {
     if {![$::qc::ed edit modified]} {return 1}
+    set f $::qc::TB($::qc::ed,file)
+    set name [expr {$f eq "" ? "Sem título" : [file tail $f]}]
     set r [tk_messageBox -parent [winfo toplevel $::qc::ed] -icon warning -type yesnocancel \
-        -title qconsole -message "Salvar as alterações?" \
-        -detail "O arquivo foi modificado."]
+        -title qconsole -message "Salvar as alterações em \"$name\"?" \
+        -detail [expr {$f eq "" ? "O texto ainda não foi salvo em um arquivo."
+            : "O arquivo foi modificado.\n[file nativename $f]"}]]
     switch -- $r {
         yes {return [save]}
         no {return 1}
@@ -13673,6 +13756,11 @@ proc qc::stop {} {
 #   optsKeep                  só estas opções do runner vão para %O
 #                             (opção -> nº de valores)
 #   output stdout|inplace     (formatador) resultado na saída ou no arquivo
+#   doneRe failRe             (formatador) saída com código diferente de 0 que
+#                             ainda é sucesso: casa com doneRe e não com
+#                             failRe (ex.: sobraram avisos de estilo)
+#   fixIndent 1               (formatador) refaz o recuo do resultado (a
+#                             ferramenta erra, ex.: "}" depois de um ''')
 #   errPatterns col0          como na linguagem (padrão: os dela)
 #   warnRe errRe infoRe       classificação das linhas (aviso/erro/info);
 #   tag                       linhas não classificadas: herdam a anterior,
@@ -14151,12 +14239,44 @@ proc qc::fmtBusy {ed t0 {i 0}} {
     after 150 [list qc::fmtBusy $ed $t0 [incr i]]
 }
 
+# Texto formatado pela ferramenta (com fixIndent 1, o recuo é refeito aqui).
+proc qc::formatResult {out} {
+    variable FT
+    if {[info exists FT(alt)]} {return $FT(alt)}
+    set new [expr {[toolGet $FT(tool) output stdout] eq "stdout" ? $out : [readFile $FT(path)]}]
+    if {[toolGet $FT(tool) fixIndent 0]} {
+        catch {set new [bfAll [edLang $FT(ed)] $new]}
+    }
+    return $new
+}
+
 proc qc::formatDone {code out err} {
     variable FT
     set ed $FT(ed)
     set orig $FT(orig)
+    set doneRe [toolGet $FT(tool) doneRe]
+    if {$code eq "1" && $doneRe ne "" && [regexp -- $doneRe $out$err]
+        && ![regexp -- [toolGet $FT(tool) failRe] $out$err]} {
+        set code 0
+    }
+    # a ferramenta falhou (o npm-groovy-lint chega a quebrar if/else sem
+    # chaves): formata o texto original aqui mesmo, se ele tiver o que mudar
+    set note ""
+    if {$code ne "0" && [toolGet $FT(tool) fixIndent 0] && [winfo exists $ed]} {
+        if {![catch {bfAll [edLang $ed] $orig c} alt] && $alt ne $orig} {
+            set FT(alt) $alt
+            set note "[runnerLabel $FT(tool)] falhou: só o recuo e os espaços foram formatados"
+            if {!$FT(save)} {
+                toolHeader Formatando ::qc::FT
+                toolOutput ::qc::FT $out $err
+                conAppend "■ $note\n" warn
+            }
+            set code 0
+        }
+    }
     if {$FT(save)} {
         formatSaveDone $code $out
+        if {$note ne ""} {append ::qc::status "  ($note)"}
         array unset FT
         lintAfterSave
         return
@@ -14171,8 +14291,9 @@ proc qc::formatDone {code out err} {
     } elseif {[$ed get 1.0 end-1c] ne $orig} {
         set ::qc::status "Formatação descartada: o texto mudou durante a formatação"
     } else {
-        set new [expr {[toolGet $FT(tool) output stdout] eq "stdout" ? $out : [readFile $FT(path)]}]
+        set new [formatResult $out]
         applyFormatted $ed $orig $new
+        if {$note ne ""} {set ::qc::status $note}
     }
     array unset FT
 }
@@ -14189,7 +14310,7 @@ proc qc::formatSaveDone {code out} {
         return
     }
     if {$ed ne $::qc::ed || [$ed get 1.0 end-1c] ne $FT(orig) || $f eq ""} return
-    set new [expr {[toolGet $FT(tool) output stdout] eq "stdout" ? $out : [readFile $FT(path)]}]
+    set new [formatResult $out]
     applyFormatted $ed $FT(orig) $new
     if {[$ed edit modified]} {
         saveTo $f
@@ -17233,7 +17354,8 @@ qc::language groovy {
     }
     formatters {
         {name npm-groovy-lint label "npm-groovy-lint --format" exe {npm-groovy-lint}
-         args {--format %C %F} output inplace
+         args {--format %C %F} output inplace fixIndent 1
+         doneRe {npm-groovy-lint results} failRe {NglParseError}
          config {.groovylintrc.json .groovylintrc.js .groovylintrc} configArg {--config %P}
          errPatterns {{^\s*([0-9]+)\s+(?:error|warning|info)\M}}
          errRe {^\s*[0-9]+\s+error\M}

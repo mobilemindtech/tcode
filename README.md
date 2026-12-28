@@ -494,7 +494,7 @@ Detalhes por linguagem:
 |-----------|-------------------------|----------------|
 | Tcl       | [`tclfmt`](https://github.com/nmoroze/tclint) | [`tclint`](https://github.com/nmoroze/tclint) |
 | Scala 3   | `scala fmt` (scalafmt, baixado pelo Scala CLI) | `scala compile` com `-Wunused:imports,privates,locals -deprecation -feature` |
-| Groovy    | `npm-groovy-lint --format` | `groovyc` (compila sem executar; em projeto Gradle, com o Groovy, as dependências e os módulos do projeto, ou só a sintaxe enquanto o classpath não está disponível); sem ele, `npm-groovy-lint` |
+| Groovy    | `npm-groovy-lint --format`, com o recuo refeito pelo editor (que formata só recuo e espaços se ele falhar) | `groovyc` (compila sem executar; em projeto Gradle, com o Groovy, as dependências e os módulos do projeto, ou só a sintaxe enquanto o classpath não está disponível); sem ele, `npm-groovy-lint` |
 | Scheme (Guile) | embutido: reindentação no estilo do Emacs | `guild compile` com avisos de variável não usada/não definida, nº de argumentos, `format`… |
 | Scheme (Chez)  | embutido: reindentação no estilo do Emacs | compilação sem executar: sintaxe, nº de argumentos e identificadores não definidos |
 | Scheme (Kawa)  | embutido: reindentação no estilo do Emacs | `kawa -C` (compila sem executar) com avisos de variável não definida, código inalcançável, `void` usado… |
@@ -513,7 +513,8 @@ Detalhes por linguagem:
 - Ao digitar `}`, o bloco que ela fecha é formatado na hora (recuo, espaços no
   fim da linha e, em Groovy, C e JavaScript, `if(x){` → `if (x) {`), sem
   ferramenta externa: Groovy, C, Go, JavaScript, CSS e JSON (chave
-  `closeFormat` da linguagem). Ctrl+Z desfaz só a formatação; desliga em Editar >
+  `closeFormat` da linguagem). Texto em strings não muda, menos o recuo de SQL em
+  `'''` ou `"""` no Groovy. Ctrl+Z desfaz só a formatação; desliga em Editar >
   Formatar o bloco ao fechar }
 - Enquanto um formatador externo roda, o aviso "Formatando…" aparece no canto do
   editor
