@@ -539,6 +539,10 @@ Ou, com permissão de execução:
 ./tcode.tcl exemplo.scm
 ```
 
+O script `launcher` abre o editor solto do terminal, com as variáveis do
+`.zshrc`. Elas ficam em `~/.cache/qconsole/zshrc-env.zsh` (só o dono lê), refeito
+em segundo plano a cada abertura, ou antes de abrir se o `.zshrc` tiver mudado.
+
 Sem `-lang`, a linguagem é escolhida pela extensão do arquivo; sem arquivo, é
 usada a última linguagem da sessão anterior.
 
@@ -756,3 +760,5 @@ Erros ao carregar arquivos de linguagem aparecem na saída ao iniciar e em
 
 - Tcl/Tk 8.6 ou 9.x
 - Os interpretadores das linguagens que você quiser executar
+- Opcional: o pacote `Thread` do Tcl. Com ele, a pasta aberta é indexada fora da
+  thread da janela, que não trava com arquivos grandes

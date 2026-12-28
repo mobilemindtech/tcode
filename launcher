@@ -5,13 +5,68 @@
 #   tcode main.go    um arquivo
 #   tcode -lang go   linguagem inicial (com ou sem arquivo)
 
-# variáveis do .zshrc (GOPATH, PATH...) também quando aberto fora do terminal
-source ~/.zshrc >/dev/null 2>&1
-
 TCODE=~/sources/tcl/repos/tcode/tcode.tcl
+
+# Variáveis do .zshrc (GOPATH, PATH...), também quando aberto fora do
+# terminal. Carregar o .zshrc demora mais que abrir o editor, então o que ele
+# exporta fica num cache (só o dono lê), refeito em segundo plano a cada
+# abertura; se o .zshrc for mais novo que o cache, é refeito antes de abrir.
+ENVCACHE=${XDG_CACHE_HOME:-~/.cache}/qconsole/zshrc-env.zsh
+
+# Escreve no cache o que o .zshrc cria ou muda, a partir de um ambiente
+# limpo (nada do terminal atual, ex.: um virtualenv ativo, vai para o cache).
+envcache() {
+    env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" SHELL="$SHELL" \
+        LANG="$LANG" TERM="${TERM:-xterm-256color}" DISPLAY="$DISPLAY" \
+        WAYLAND_DISPLAY="$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+        PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin \
+        /bin/zsh -c '
+        typeset -A __tc_old
+        __tc_out=$1
+        __tc_dump() {
+            emulate -L zsh
+            local k tmp
+            umask 077
+            command mkdir -p -- ${__tc_out:h} || return
+            tmp=$(command mktemp $__tc_out.XXXXXX) || return
+            for k in ${(k)parameters[(R)*export*]}; do
+                [[ $k == (PWD|OLDPWD|SHLVL|_|TERM|DISPLAY|WAYLAND_DISPLAY) ]] && continue
+                (( ${+__tc_old[$k]} )) && [[ ${__tc_old[$k]} == "${(P)k}" ]] && continue
+                if [[ $k == PATH ]]; then
+                    print -r -- "__tc_path=${(qq)PATH}"
+                else
+                    print -r -- "export $k=${(qq)${(P)k}}"
+                fi
+            done > $tmp && command mv -f -- $tmp $__tc_out
+        }
+        zmodload zsh/parameter
+        for __tc_k in ${(k)parameters[(R)*export*]}; do __tc_old[$__tc_k]=${(P)__tc_k}; done
+        source ~/.zshrc >/dev/null 2>&1
+        __tc_dump
+        ' zsh "$ENVCACHE" </dev/null >/dev/null 2>&1
+}
+
+fresh=0
+if [[ ! -s $ENVCACHE || ~/.zshrc -nt $ENVCACHE ]]; then
+    envcache
+    fresh=1
+fi
+if [[ -s $ENVCACHE ]]; then
+    source $ENVCACHE
+    # as pastas do .zshrc na frente das do ambiente atual, sem repetir
+    if [[ -n $__tc_path ]]; then
+        typeset -U path
+        path=("${(@s.:.)__tc_path}" $path)
+    fi
+else
+    source ~/.zshrc >/dev/null 2>&1
+fi
 
 # sem argumentos: a pasta de onde foi chamado
 (( $# )) || set -- "$PWD"
 
 # solto do terminal: fechar o terminal não fecha o editor
 nohup tclsh $TCODE "$@" >/dev/null 2>&1 &!
+
+# renova o cache para a próxima vez, depois de o editor abrir
+(( fresh )) || { sleep 5; envcache } </dev/null >/dev/null 2>&1 &!

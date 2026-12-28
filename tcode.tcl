@@ -348,6 +348,22 @@ proc qc::blend {fg bg a} {
 # menor), já misturado ao fundo bg; a borda é suavizada por supersampling 4x4.
 proc qc::roundImg {w h fg bg} {
     set img [image create photo -width $w -height $h]
+    # poucas coberturas distintas: cada cor é calculada uma vez só
+    set rows [lmap row [roundMask $w $h] {
+        lmap n $row {
+            if {![info exists col($n)]} {set col($n) [blend $fg $bg [expr {$n / 16.0}]]}
+            set col($n)
+        }
+    }]
+    $img put $rows
+    return $img
+}
+
+# Cobertura (0 a 16 subpixels) de cada pixel da pílula w x h; depende só do
+# tamanho, então fica guardada.
+proc qc::roundMask {w h} {
+    variable roundMasks
+    if {[info exists roundMasks($w,$h)]} {return $roundMasks($w,$h)}
     set r [expr {min($w, $h) / 2.0}]
     set rows {}
     for {set y 0} {$y < $h} {incr y} {
@@ -363,12 +379,11 @@ proc qc::roundImg {w h fg bg} {
                     if {hypot($px - $cx, $py - $cy) <= $r} {incr n}
                 }
             }
-            lappend row [blend $fg $bg [expr {$n / 16.0}]]
+            lappend row $n
         }
         lappend rows $row
     }
-    $img put $rows
-    return $img
+    return [set roundMasks($w,$h) $rows]
 }
 
 # Barra de rolagem fina, sem setas, com polegar arredondado sobre o fundo bg.
@@ -4615,7 +4630,11 @@ namespace eval qc {
     variable PL ;# PL(<ext>) = palavras de PW com essa extensão (cache)
     array set PL {}
     variable PS ;# varredura em andamento
-    array set PS {root "" after "" dirs {} files {} seen {} n 0 done 0}
+    array set PS {root "" after "" dirs {} files {} seen {} n 0 done 0
+        listed 0 paused 0 inline 0}
+    variable PJ ;# PJ(<arquivo>) = mtime: arquivos na thread do índice
+    array set PJ {}
+    variable idxThread "?" ;# thread do índice; "?" = ainda não criada, "" = sem
     variable acSkipDirs {node_modules target build dist out _build __pycache__ venv
         project/target}
     variable acMaxFiles 5000
@@ -5056,6 +5075,8 @@ proc qc::projIndexStart {} {
     set PS(seen) [dict create]
     set PS(n) 0
     set PS(done) 0
+    set PS(listed) 0
+    set PS(paused) 0
     set PS(after) [after 50 {qc::projIndexStep}]
 }
 
@@ -5065,7 +5086,8 @@ proc qc::projIndexClear {} {
     variable PW
     variable PL
     after cancel $PS(after)
-    array set PS {root "" dirs {} files {} seen {} n 0 done 0}
+    array set PS {root "" dirs {} files {} seen {} n 0 done 0 listed 0 paused 0}
+    array unset ::qc::PJ
     array unset ::qc::PK
     array unset ::qc::DX
     array unset ::qc::DN
@@ -5079,13 +5101,19 @@ proc qc::projIndexStep {} {
     variable PS
     variable PX
     variable acSkipDirs
+    variable PJ
     variable acMaxFiles
     set t0 [clock milliseconds]
     while {[clock milliseconds] - $t0 < 15} {
         if {[llength $PS(files)]} {
+            # fila da thread cheia: continua quando chegar um resultado
+            if {!$PS(inline) && [array size PJ] >= 8} {
+                set PS(paused) 1
+                return
+            }
             set PS(files) [lassign $PS(files) f]
             dict set PS(seen) $f 1
-            projIndexFile $f
+            if {$PS(inline) || ![projIndexSend $f]} {projIndexFile $f}
         } elseif {[llength $PS(dirs)] && $PS(n) < $acMaxFiles} {
             set PS(dirs) [lassign $PS(dirs) d]
             foreach p [lsort [glob -nocomplain -directory $d -types d *]] {
@@ -5107,41 +5135,166 @@ proc qc::projIndexStep {} {
                 if {![dict exists $PS(seen) $f]} {projForget $f}
             }
             set PS(seen) {}
-            set PS(done) 1
+            set PS(listed) 1
+            set PS(done) [expr {![array size PJ]}]
             return
         }
     }
     set PS(after) [after 5 {qc::projIndexStep}]
 }
 
+# Indexa o arquivo agora, nesta thread.
 proc qc::projIndexFile {f} {
+    variable PX
+    variable PJ
+    unset -nocomplain PJ($f) ;# um resultado atrasado da thread não vale mais
+    set mt [projIndexCheck $f]
+    if {$mt eq ""} {return}
+    set id [langForFileAny $f]
+    if {$id eq "" || [catch {readFile $f} data]} {projForget $f; return}
+    set id [langForFile $f $data]
+    projIndexSet $f $mt {*}[projIndexData $data $id]
+}
+
+# mtime do arquivo, ou "" se não há o que indexar (sumiu, grande demais ou
+# sem mudança desde a última vez).
+proc qc::projIndexCheck {f} {
+    variable PX
+    variable acMaxSize
+    if {[catch {file mtime $f} mt] || [catch {file size $f} sz] || $sz > $acMaxSize} {
+        projForget $f
+        return ""
+    }
+    if {[info exists PX($f)] && [lindex $PX($f) 0] == $mt} {return ""}
+    return $mt
+}
+
+# {palavras definições} do texto: a parte demorada, sem estado do editor
+# (roda também na thread do índice).
+proc qc::projIndexData {data id} {
+    set tk [lget tokens $id]
+    set re [expr {[dict exists $tk word] ? [dict get $tk word] : {[A-Za-z_][A-Za-z0-9_]*}}]
+    return [list [acExtract $data $re] [defsIn $data $id]]
+}
+
+proc qc::projIndexSet {f mt words defs} {
     variable PX
     variable PW
     variable PL
     variable PK
-    variable acMaxSize
-    if {[catch {file mtime $f} mt] || [catch {file size $f} sz] || $sz > $acMaxSize} {
-        projForget $f
-        return
-    }
-    if {[info exists PX($f)] && [lindex $PX($f) 0] == $mt} {return}
-    set id [langForFileAny $f]
-    if {$id eq "" || [catch {readFile $f} data]} {projForget $f; return}
-    set id [langForFile $f $data]
     projForget $f
     set ext [string tolower [file extension $f]]
-    set tk [lget tokens $id]
-    set re [expr {[dict exists $tk word] ? [dict get $tk word] : {[A-Za-z_][A-Za-z0-9_]*}}]
-    set words [acExtract $data $re]
     set PX($f) [list $mt $ext $words]
-    defIndexFile $f $id $data
+    defIndexSet $f $defs
     foreach w $words {incr PW($ext,$w)}
     unset -nocomplain PL($ext) PK($ext)
     unusedSched
 }
 
+# --- thread do índice ---
+# Um arquivo grande leva centenas de ms para indexar; com o pacote Thread
+# isso é feito fora da thread da janela. Sem ele (ou se algo falhar), a
+# varredura indexa aqui mesmo, um arquivo por vez.
+
+# Cria a thread, que carrega este mesmo arquivo sem o Tk; "" = sem thread.
+proc qc::idxThreadId {} {
+    variable idxThread
+    if {$idxThread ne "?"} {return $idxThread}
+    set idxThread ""
+    if {[catch {package require Thread}]} {return ""}
+    if {[catch {thread::create} th]} {return ""}
+    set idxThread $th
+    thread::send -async $th [list set ::idxMain [thread::id]]
+    thread::send -async $th [list set ::idxScript $::qc::scriptPath]
+    thread::send -async $th {
+        if {[catch {
+            package provide Tk $tcl_patchLevel
+            foreach c {bind event option font image wm winfo} {
+                proc $c args {}
+            }
+            set ::qc_nomain 1
+            source -encoding utf-8 $::idxScript
+            set ::qc::scriptPath $::idxScript
+            qc::loadLanguageFiles
+        } err]} {
+            namespace eval ::qc {proc idxWork args {}}
+            thread::send -async $::idxMain [list qc::idxFailed $err]
+        }
+    }
+    return $th
+}
+
+# Manda o arquivo para a thread; 0 = sem thread (quem chamou indexa).
+proc qc::projIndexSend {f} {
+    variable PJ
+    set th [idxThreadId]
+    if {$th eq ""} {return 0}
+    set mt [projIndexCheck $f]
+    if {$mt eq ""} {return 1}
+    if {[info exists PJ($f)] && $PJ($f) == $mt} {return 1}
+    # a linguagem depende da configuração: é decidida aqui
+    set id [langForFile $f]
+    if {$id eq ""} {projForget $f; return 1}
+    if {[catch {thread::send -async $th [list qc::idxWork $f $mt $id]}]} {
+        idxFailed "thread encerrada"
+        return 0
+    }
+    set PJ($f) $mt
+    return 1
+}
+
+# (na thread) indexa e devolve o resultado.
+proc qc::idxWork {f mt id} {
+    set bad [catch {projIndexData [readFile $f] $id} res]
+    # a janela pode ter fechado enquanto isso
+    catch {thread::send -async $::idxMain [list qc::projIndexDone $f $mt $bad $res]}
+}
+
+proc qc::projIndexDone {f mt bad res} {
+    variable PS
+    variable PJ
+    if {[info exists PJ($f)] && $PJ($f) == $mt} {
+        unset PJ($f)
+        if {$bad} {projIndexFile $f} else {projIndexSet $f $mt {*}$res}
+    }
+    if {$PS(paused)} {
+        set PS(paused) 0
+        after cancel $PS(after)
+        set PS(after) [after 0 {qc::projIndexStep}]
+    } elseif {$PS(listed) && ![array size PJ]} {
+        set PS(done) 1
+    }
+}
+
+# A thread não serve: o que estava com ela volta para a fila desta.
+proc qc::idxFailed {err} {
+    variable PS
+    set ::qc::idxThread ""
+    projIndexRequeue
+    if {$PS(root) ne "" && !$PS(done)} {
+        after cancel $PS(after)
+        set PS(after) [after 5 {qc::projIndexStep}]
+    }
+}
+
+proc qc::projIndexRequeue {} {
+    variable PS
+    variable PJ
+    if {[array size PJ]} {
+        # se a listagem já tinha acabado, os arquivos em PX continuam valendo
+        if {$PS(listed)} {
+            foreach f [array names ::qc::PX] {dict set PS(seen) $f 1}
+            set PS(listed) 0
+        }
+        set PS(files) [concat [array names PJ] $PS(files)]
+        array unset PJ
+    }
+    set PS(paused) 0
+}
+
 proc qc::projForget {f} {
     variable PX
+    unset -nocomplain ::qc::PJ($f)
     variable PW
     variable PL
     variable PK
@@ -5407,11 +5560,10 @@ proc qc::defDoc {lines L cpre cend} {
     return $out
 }
 
-proc qc::defIndexFile {f id data} {
+proc qc::defIndexSet {f defs} {
     variable DX
     variable DN
     defForget $f
-    set defs [defsIn $data $id]
     if {![llength $defs]} {return}
     set DX($f) $defs
     foreach d $defs {dict set DN([lindex $d 0]) $f 1}
@@ -10826,10 +10978,17 @@ proc qc::rnScan {data name re} {
 proc qc::projIndexFinish {} {
     variable PS
     if {$PS(root) eq ""} {return}
+    if {$PS(done)} {return}
+    projIndexRequeue
     set t0 [clock milliseconds]
-    while {!$PS(done) && [clock milliseconds] - $t0 < 3000} {
-        after cancel $PS(after)
-        projIndexStep
+    set PS(inline) 1
+    try {
+        while {!$PS(done) && [clock milliseconds] - $t0 < 3000} {
+            after cancel $PS(after)
+            projIndexStep
+        }
+    } finally {
+        set PS(inline) 0
     }
 }
 
