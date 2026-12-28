@@ -4592,6 +4592,9 @@ proc qc::typeChar {ch} {
 # linguagens com a chave closeFormat: "indent" (recuo e espaços no fim da
 # linha) ou "c" (também o espaçamento de if(...){ e }else{). É feito aqui
 # mesmo, sem ferramenta externa, para não atrasar a digitação.
+#
+# O plugin GroovySublime tem as mesmas regras em Python (groovy_indent.py): o
+# que mudar aqui para o Groovy tem que mudar lá também.
 
 # Strings, comentários e chaves (o resto não interessa). Um "/regex/" só é
 # reconhecido depois de = ~ ( , :, que pode ser uma chave a contar.
@@ -13752,6 +13755,8 @@ proc qc::stop {} {
 #   script scriptExt          script auxiliar gravado na pasta temporária
 #   config configArg          arquivos de configuração procurados da pasta
 #                             do arquivo para cima; configArg com %P = caminho
+#   configDefault             arquivo da pasta lang/ usado quando nenhum
+#                             desses existe
 #   noConfigArg               %C quando nenhum desses arquivos existe
 #   optsKeep                  só estas opções do runner vão para %O
 #                             (opção -> nº de valores)
@@ -13859,6 +13864,10 @@ proc qc::toolCmd {t exe path wd} {
     set orig [expr {$::qc::file ne "" ? $::qc::file : [file join $wd [file tail $path]]}]
     set map [list %D $dir %R $wd %N $orig]
     set conf [findUp $wd [toolGet $t config]]
+    if {$conf eq "" && [toolGet $t configDefault] ne ""} {
+        set conf [file join [file dirname $::qc::scriptPath] lang [toolGet $t configDefault]]
+        if {![file isfile $conf]} {set conf ""}
+    }
     if {$conf ne ""} {
         set cargs [lmap a [toolGet $t configArg] {string map [list %P $conf {*}$map] $a}]
     } else {
@@ -14240,10 +14249,19 @@ proc qc::fmtBusy {ed t0 {i 0}} {
 }
 
 # Texto formatado pela ferramenta (com fixIndent 1, o recuo é refeito aqui).
+proc qc::toolText {out} {
+    variable FT
+    return [expr {[toolGet $FT(tool) output stdout] eq "stdout" ? $out : [readFile $FT(path)]}]
+}
+
+proc qc::braceBalance {text} {
+    return [expr {[string length [string map {\} ""} $text]] - [string length [string map {\{ ""} $text]]}]
+}
+
 proc qc::formatResult {out} {
     variable FT
     if {[info exists FT(alt)]} {return $FT(alt)}
-    set new [expr {[toolGet $FT(tool) output stdout] eq "stdout" ? $out : [readFile $FT(path)]}]
+    set new [toolText $out]
     if {[toolGet $FT(tool) fixIndent 0]} {
         catch {set new [bfAll [edLang $FT(ed)] $new]}
     }
@@ -14258,6 +14276,12 @@ proc qc::formatDone {code out err} {
     if {$code eq "1" && $doneRe ne "" && [regexp -- $doneRe $out$err]
         && ![regexp -- [toolGet $FT(tool) failRe] $out$err]} {
         set code 0
+    }
+    # correção que abre ou fecha uma chave sem o par: conta como falha
+    if {$code eq "0" && [toolGet $FT(tool) fixIndent 0]
+        && ([catch {toolText $out} new0]
+        || [braceBalance $new0] != [braceBalance $orig])} {
+        set code 1
     }
     # a ferramenta falhou (o npm-groovy-lint chega a quebrar if/else sem
     # chaves): formata o texto original aqui mesmo, se ele tiver o que mudar
@@ -17356,6 +17380,7 @@ qc::language groovy {
         {name npm-groovy-lint label "npm-groovy-lint --format" exe {npm-groovy-lint}
          args {--format %C %F} output inplace fixIndent 1
          doneRe {npm-groovy-lint results} failRe {NglParseError}
+         configDefault groovylintrc.json
          config {.groovylintrc.json .groovylintrc.js .groovylintrc} configArg {--config %P}
          errPatterns {{^\s*([0-9]+)\s+(?:error|warning|info)\M}}
          errRe {^\s*[0-9]+\s+error\M}
