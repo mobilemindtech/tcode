@@ -32,11 +32,14 @@ pode ser interrompida a qualquer momento.
   próprios); ● marca alterações não salvas, o botão do meio fecha, o botão
   direito tem Fechar / Fechar as outras / Fechar as da esquerda / Fechar
   as da direita / Copiar caminho. Arraste uma aba para os lados para mudar
-  a ordem. As abas são reabertas na próxima vez, na mesma ordem
+  a ordem. As abas são reabertas na próxima vez, na mesma ordem. Quando não
+  cabem na barra, `‹ N` e `N ›` à direita mostram quantas estão escondidas de
+  cada lado (o clique traz a próxima) e `▾` lista todas
 - Aba de pré-visualização (como no Sublime): um clique num arquivo do painel
   lateral abre-o numa aba com o nome em itálico, que é reaproveitada pelo
-  próximo arquivo clicado. Ela fica aberta ao ser alterada, com duplo clique
-  na aba ou no arquivo, ou com Enter na árvore
+  próximo arquivo. Vale também para o que é aberto por F12, Alt+←, Ctrl+P e
+  pelos links da saída e do Markdown. Ela fica aberta ao ser alterada, com
+  duplo clique na aba ou no arquivo, ou com Enter na árvore
 - Editor dividido: Arquivo > Dividir à direita (Ctrl+\\) ou Dividir abaixo
   (Ctrl+|), ou Abrir à direita/abaixo no menu da aba, leva a aba para um
   segundo painel ao lado ou abaixo dos outros. O botão ⇅/⇆ do painel troca a
@@ -491,7 +494,7 @@ Detalhes por linguagem:
 |-----------|-------------------------|----------------|
 | Tcl       | [`tclfmt`](https://github.com/nmoroze/tclint) | [`tclint`](https://github.com/nmoroze/tclint) |
 | Scala 3   | `scala fmt` (scalafmt, baixado pelo Scala CLI) | `scala compile` com `-Wunused:imports,privates,locals -deprecation -feature` |
-| Groovy    | `npm-groovy-lint --format` | `groovyc` (compila sem executar); sem ele, `npm-groovy-lint` |
+| Groovy    | `npm-groovy-lint --format` | `groovyc` (compila sem executar; em projeto Gradle, com o Groovy, as dependências e os módulos do projeto, ou só a sintaxe enquanto o classpath não está disponível); sem ele, `npm-groovy-lint` |
 | Scheme (Guile) | embutido: reindentação no estilo do Emacs | `guild compile` com avisos de variável não usada/não definida, nº de argumentos, `format`… |
 | Scheme (Chez)  | embutido: reindentação no estilo do Emacs | compilação sem executar: sintaxe, nº de argumentos e identificadores não definidos |
 | Scheme (Kawa)  | embutido: reindentação no estilo do Emacs | `kawa -C` (compila sem executar) com avisos de variável não definida, código inalcançável, `void` usado… |

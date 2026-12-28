@@ -129,7 +129,7 @@ namespace eval qc {
     array set cfg {
         fontsize 11 wrap 0 autoclear 1 recent {} geometry 1100x800
         lastdir "" lang "" folder "" sidebar 0 sidew 240 autocomp 1
-        terminal 0 termpos side termcmd "" tabs {} tabcur "" hoverdef 1
+        terminal 0 termpos side termcmd "" tabs {} tabcur "" tabpv "" hoverdef 1
         pretty 1 mdpreview 1 mdonly 0 mdw 0 mdsep 0 mdgeom {} recentdirs {} floats {} saverun 0 unused 1 gitmarks 1
         split {} difforient horizontal diffws 0 diffmid 1
         rulers {80 120} rulerson 1 indentguides 1
@@ -2478,7 +2478,7 @@ proc qc::projScan {} {
 
 proc qc::openAt {path line col} {
     if {$path ne $::qc::file} {
-        openFile $path
+        openFile $path 1
         if {$::qc::file ne $path} {return}
     }
     gotoLine $line $col
@@ -6091,7 +6091,7 @@ proc qc::gotoDef {d} {
     if {$w ne "" && [winfo exists $w]} {
         activateTab $w
     } else {
-        openFile $f
+        openFile $f 1
         if {$::qc::file ne $f} {return}
     }
     gotoLine $line $col
@@ -6115,10 +6115,11 @@ proc qc::navBack {} {
     lassign [lindex $navStack end] f w idx
     set navStack [lrange $navStack 0 end-1]
     set w [edResolve $w]
-    if {[winfo exists $w] && $w in $::qc::tabs} {
+    # a aba de pré-visualização pode já mostrar outro arquivo
+    if {[winfo exists $w] && $w in $::qc::tabs && $::qc::TB($w,file) eq $f} {
         activateTab $w
     } elseif {$f ne ""} {
-        openFile $f
+        openFile $f 1
         if {$::qc::file ne $f} {return}
     } else {
         return
@@ -7868,6 +7869,24 @@ proc qc::buildTabBar {c} {
     catch {bind $c <Button-5> {%W xview scroll 1 units}}
     catch {bind $c <Shift-Button-4> {%W xview scroll -1 units}}
     catch {bind $c <Shift-Button-5> {%W xview scroll 1 units}}
+    # abas que não cabem: ‹ N e N › (quantas estão escondidas de cada lado) e
+    # ▾ (lista de todas), por cima do canto direito da barra
+    set v [frame $c.nav -background $C(ui)]
+    foreach {b t cmd} {
+        l ‹ {qc::tabNavGo -1} r › {qc::tabNavGo 1} m ▾ {qc::tabNavMenu}
+    } {
+        label $v.$b -text $t -background $C(ui) -foreground $C(uifg) \
+            -font TkDefaultFont -padx 6 -pady 0 -bd 0
+        pack $v.$b -side left -fill y
+        bind $v.$b <1> $cmd
+        bind $v.$b <Enter> {%W configure -background $::qc::C(uiactive)}
+        bind $v.$b <Leave> {%W configure -background $::qc::C(ui)}
+        bind $v.$b <MouseWheel> [string map [list %W $c] [bind $c <MouseWheel>]]
+        catch {bind $v.$b <Button-4> [list $c xview scroll -1 units]}
+        catch {bind $v.$b <Button-5> [list $c xview scroll 1 units]}
+    }
+    $c configure -xscrollcommand qc::tabNavUpdate
+    menu .tabnavm -tearoff 0
     # duplo clique no espaço vazio: novo arquivo
     bind $c <Double-1> {if {[%W find withtag current] eq ""} qc::newFile}
     # arrastar uma aba para os lados muda a ordem (o clique na aba marca o início)
@@ -8007,6 +8026,7 @@ proc qc::drawTabs {} {
     set ax1 0
     set n 0
     set ::qc::TBX {}
+    set ::qc::TBN {}
     foreach w [dockedTabs] {
         incr n
         set f $TB($w,file)
@@ -8014,6 +8034,7 @@ proc qc::drawTabs {} {
         if {$f ne "" && [dict get $tails [file tail $f]] > 1} {
             append name " — [file tail [file dirname $f]]"
         }
+        dict set ::qc::TBN $w $name
         set act [expr {$w eq $::qc::dockCur}]
         set bg [expr {$act ? $C(edbg) : $C(trough)}]
         set fg [expr {$act ? "#e0e0e0" : "#8a8a8a"}]
@@ -8057,17 +8078,87 @@ proc qc::drawTabs {} {
     }
     # mantém a aba ativa à vista
     set W [winfo width $c]
-    $c configure -scrollregion [list 0 0 [expr {max($x, $W)}] $h]
     if {$x <= $W} {
+        place forget $c.nav
+        $c configure -scrollregion [list 0 0 $W $h]
         $c xview moveto 0
-    } else {
-        set left [expr {[lindex [$c xview] 0] * $x}]
-        if {$ax0 < $left} {
-            $c xview moveto [expr {double($ax0) / $x}]
-        } elseif {$ax1 > $left + $W} {
-            $c xview moveto [expr {double($ax1 - $W) / $x}]
-        }
+        return
     }
+    tabNavUpdate
+    place $c.nav -relx 1 -y 0 -anchor ne -relheight 1
+    # a última aba também precisa sair de baixo dos botões
+    set nav [winfo reqwidth $c.nav]
+    $c configure -scrollregion [list 0 0 [expr {$x + $nav}] $h]
+    tabScrollShow $ax0 $ax1
+    tabNavUpdate
+}
+
+# Rola a barra o mínimo para mostrar o trecho x0..x1.
+proc qc::tabScrollShow {x0 x1} {
+    set c .pw.ed.tabs
+    set W [expr {[winfo width $c] - [winfo reqwidth $c.nav]}]
+    set total [lindex [$c cget -scrollregion] 2]
+    set inc [$c cget -xscrollincrement]
+    set left [$c canvasx 0]
+    if {$x0 < $left || $x1 - $x0 > $W} {
+        set to [expr {floor(double($x0) / $inc) * $inc}]
+    } elseif {$x1 > $left + $W} {
+        set to [expr {ceil(double($x1 - $W) / $inc) * $inc}]
+    } else {
+        return
+    }
+    $c xview moveto [expr {$to / $total}]
+    tabNavUpdate
+}
+
+# Abas escondidas (no todo ou em parte) à esquerda e à direita: {esq dir},
+# cada uma uma lista de itens de TBX.
+proc qc::tabHidden {} {
+    set c .pw.ed.tabs
+    set a [$c canvasx 0]
+    set b [expr {$a + [winfo width $c] - [winfo reqwidth $c.nav]}]
+    set l {}
+    set r {}
+    foreach t $::qc::TBX {
+        lassign $t - x0 x1
+        if {$x0 < $a} {lappend l $t} elseif {$x1 > $b} {lappend r $t}
+    }
+    return [list $l $r]
+}
+
+# Quantidades nos botões ‹ › (chamado também a cada rolagem da barra).
+proc qc::tabNavUpdate {args} {
+    variable C
+    set v .pw.ed.tabs.nav
+    if {![winfo exists $v] || ![info exists ::qc::TBX]} {return}
+    # largura fixa: os botões não mudam de lugar ao rolar
+    set wd [expr {[string length [llength $::qc::TBX]] + 2}]
+    lassign [tabHidden] l r
+    foreach {b n t} [list l [llength $l] "‹ [llength $l]" r [llength $r] "[llength $r] ›"] {
+        if {!$n} {set t [expr {$b eq "l" ? "‹" : "›"}]}
+        $v.$b configure -text $t -width $wd -foreground [expr {$n ? $C(uifg) : "#5a5a5a"}]
+    }
+}
+
+# Mostra a próxima aba escondida à esquerda (-1) ou à direita (1).
+proc qc::tabNavGo {dir} {
+    lassign [tabHidden] l r
+    set t [expr {$dir < 0 ? [lindex $l end] : [lindex $r 0]}]
+    if {$t ne ""} {tabScrollShow {*}[lrange $t 1 2]}
+}
+
+# Lista de todas as abas, com a atual marcada.
+proc qc::tabNavMenu {} {
+    set m .tabnavm
+    $m delete 0 end
+    set ::qc::tabNavCur $::qc::dockCur
+    foreach t $::qc::TBX {
+        set w [lindex $t 0]
+        $m add radiobutton -label "[dict get $::qc::TBN $w][expr {[$w edit modified] ? " ●" : ""}]" \
+            -variable ::qc::tabNavCur -value $w -command [list qc::activateTab $w]
+    }
+    set b .pw.ed.tabs.nav
+    tk_popup $m [winfo rootx $b] [expr {[winfo rooty $b] + [winfo height $b]}]
 }
 
 # ---------------------------------------------------------------------------
@@ -11820,13 +11911,13 @@ proc qc::qoOpen {} {
     navPush
     if {$kind eq "def"} {
         if {$w ne "" && [winfo exists $w]} {activateTab $w} else {
-            openFile $f
+            openFile $f 1
             if {$::qc::file ne $f} {return}
         }
         gotoLine $l $c
         return
     }
-    openFile $f
+    openFile $f 1
     if {$::qc::file ne $f} {return}
     if {$line ne ""} {gotoLine $line}
     focus $::qc::ed
@@ -12574,6 +12665,8 @@ proc qc::quit {{restart 0}} {
         if {$TB($w,file) ne ""} {lappend cfg(tabs) $TB($w,file)}
     }
     set cfg(tabcur) $TB($::qc::ed,file)
+    set pv [previewTab]
+    set cfg(tabpv) [expr {$pv eq "" ? "" : $TB($pv,file)}]
     set cfg(floats) {}
     set cfg(split) {}
     foreach w $::qc::tabs {
@@ -16163,7 +16256,7 @@ proc qc::mdOpenLink {href {w .md.t}} {
     }
     set ext [string tolower [file extension $p]]
     if {[file isfile $p] && ([langForFileAny $p] ne "" || $ext in {.txt ""})} {
-        openFile $p
+        openFile $p 1
     } else {
         mdOpenExternal $p
     }
@@ -18422,6 +18515,12 @@ proc qc::main {argv} {
         set cur $cfg(tabcur)
         foreach f $cfg(tabs) {
             if {[file isfile $f]} {openFile $f}
+        }
+        # a de pré-visualização volta como tal
+        set w [tabForFile $cfg(tabpv)]
+        if {$w ne ""} {
+            set ::qc::TB($w,preview) 1
+            drawTabs
         }
         # abas que estavam desacopladas
         foreach fl $cfg(floats) {

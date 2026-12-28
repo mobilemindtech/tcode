@@ -442,8 +442,125 @@ proc qc::gradle::loadCache {root {dir ""}} {
     set G($root,jars) $jars
     set G($root,jdk) $jdk
     set G($root,ext) $ext
-    set G($root,stamp) [string trim $st]
+    # jars que sumiram (cache do Gradle limpo): o índice ainda serve para os
+    # nomes, mas é refeito
+    set G($root,stamp) [expr {[missingJars $jars] ? "" : [string trim $st]}]
     if {[info commands ::qc::jvm::reset] ne ""} {::qc::jvm::reset $root}
+}
+
+proc qc::gradle::missingJars {jars} {
+    foreach j $jars {
+        if {![file isfile $j]} {return 1}
+    }
+    return 0
+}
+
+# --- verificação com o classpath do projeto -----------------------------------
+
+# Jars para compilar um arquivo de dir: os do módulo dele ou, sem essa lista,
+# os de todos os módulos. Vazio se o índice não existe ou está incompleto.
+proc qc::gradle::compileJars {root dir} {
+    variable G
+    if {![info exists G($root,jars)] || ![llength $G($root,jars)]} {return {}}
+    set jars $G($root,jars)
+    set mod [::qc::findUp $dir {build.gradle build.gradle.kts}]
+    if {$mod ne ""} {
+        set id [regsub -all {[^A-Za-z0-9]} [file tail [file dirname $mod]] _]
+        set f [file join [cacheDir $root] run cp_$id.txt]
+        if {[file isfile $f] && ![catch {::qc::readFile $f} data]} {
+            set l [lsearch -all -inline -not -exact [split [string trim $data] \n] ""]
+            if {[llength $l]} {set jars $l}
+        }
+    }
+    if {[missingJars $jars]} {
+        # refaz o índice já, sem esperar o intervalo do ensure
+        unset -nocomplain G($root,checked)
+        set G($root,stamp) ""
+        return {}
+    }
+    return $jars
+}
+
+# Classes compiladas de cada módulo e, depois delas, os fontes (o groovyc
+# compila a partir deles o que ainda não foi compilado pelo Gradle).
+proc qc::gradle::moduleDirs {root} {
+    set classes {}
+    set sources {}
+    set mods [list $root]
+    foreach pat {* */*} {
+        foreach n {build.gradle build.gradle.kts} {
+            foreach f [lsort [glob -nocomplain -directory $root -types f $pat/$n]] {
+                lappend mods [file dirname $f]
+            }
+        }
+    }
+    foreach m [lsort -unique $mods] {
+        foreach d {
+            build/classes/groovy/main build/classes/java/main build/resources/main
+            build/classes/groovy/test build/classes/java/test
+        } {
+            if {[file isdirectory [file join $m $d]]} {lappend classes [file join $m $d]}
+        }
+        foreach d {src/main/groovy src/main/java src/test/groovy} {
+            if {[file isdirectory [file join $m $d]]} {lappend sources [file join $m $d]}
+        }
+        foreach d [lsort [glob -nocomplain -directory $m -types d grails-app/*]] {
+            if {[file tail $d] ni {assets conf i18n migrations views}} {lappend sources $d}
+        }
+    }
+    return [concat $classes $sources]
+}
+
+# Sem o classpath, só a sintaxe: os "unable to resolve class" seriam falsos.
+set qc::gradle::syntaxScript {
+def cu = new org.codehaus.groovy.control.CompilationUnit()
+cu.addSource(new File(args[0]))
+try {
+    cu.compile(org.codehaus.groovy.control.Phases.CONVERSION)
+} catch (org.codehaus.groovy.control.CompilationFailedException e) {
+    System.err.println(e.message)
+    System.exit(1)
+}
+}
+
+# Hook command: o groovyc de um arquivo de projeto Gradle usa as dependências
+# e os módulos do projeto, e o Groovy do projeto em vez do instalado.
+proc qc::lang::groovy::command {kind t cmd path wd} {
+    if {$kind ne "tool" || [dict get $t name] ne "groovyc" || $::qc::file eq ""} {return $cmd}
+    set root [::qc::gradle::root $wd]
+    set i [lsearch -exact $cmd -d]
+    if {$root eq "" || $i < 1} {return $cmd}
+    ::qc::gradle::ensure $root
+    set jars [::qc::gradle::compileJars $root $wd]
+    set exe [lrange $cmd 0 $i-1]
+    if {![llength $jars]} {
+        # tenta de novo o índice (ex.: jars que acabaram de sumir)
+        ::qc::gradle::ensure $root
+        set g [file join [file dirname [lindex $exe 0]] groovy]
+        if {![file executable $g]} {return $cmd}
+        # "nenhum problema" aqui não quer dizer que o arquivo compila
+        catch {dict set ::qc::LT(tool) label "só sintaxe: classpath do Gradle indisponível"}
+        if {[info exists ::qc::LT(save)] && !$::qc::LT(save)} {
+            ::qc::conAppend "Classpath do Gradle indisponível (em atualização?): só a sintaxe é verificada.\n" info
+        }
+        return [list $g -e $::qc::gradle::syntaxScript $path]
+    }
+    set sep [expr {$::tcl_platform(platform) eq "windows" ? ";" : ":"}]
+    set cp [join [concat [::qc::gradle::moduleDirs $root] $jars] $sep]
+    set rest [lrange $cmd $i end]
+    # -cp das opções de execução: na frente do classpath do projeto
+    foreach o {-cp -classpath --classpath} {
+        set k [lsearch -exact $rest $o]
+        if {$k >= 0} {
+            set cp [lindex $rest $k+1]$sep$cp
+            set rest [lreplace $rest $k $k+1]
+        }
+    }
+    set java [::qc::withEnv $wd {auto_execok java}]
+    if {$java ne "" && [lsearch -regexp $jars {/groovy-[0-9][^/]*\.jar$}] >= 0} {
+        set exe [list {*}$java -cp [join $jars $sep] org.codehaus.groovy.tools.FileSystemCompiler]
+    }
+    return [list {*}$exe -cp $cp {*}$rest]
 }
 
 # Linguagem > Recarregar classpath do Gradle.
